@@ -135,6 +135,7 @@ mimetypes.add_type("video/mp2t", ".ts")
 TIMELAPSE_VIDEO_EXTENSIONS = {"mp4", "webm", "m3u8"}
 DATE_DIR_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _sunrise_sunset_window_cache = {}
+LAUNCH_WORKFLOW_TICK_S = 15
 
 _GOPRO_BLE_AVAILABLE = True
 try:
@@ -3662,8 +3663,10 @@ def launch_workflow_loop():
                 )
         except Exception as exc:
             logger.warning("Launch workflow run failed: %s", exc, exc_info=True)
-        interval_s = int(workflow_config.get("refresh_interval_s") or 300)
-        interruptible_sleep(max(10, interval_s), exit_event)
+        # Check often so actions (e.g. start recording 60 s before launch)
+        # fire on time; the schedule itself is downloaded at most every
+        # refresh_interval_s (see launch_workflow._fetch_schedule_url).
+        interruptible_sleep(LAUNCH_WORKFLOW_TICK_S, exit_event)
 
 
 def frequent_timelapse_scheduler_loop():

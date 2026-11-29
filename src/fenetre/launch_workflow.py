@@ -4,6 +4,7 @@ import os
 import re
 import shlex
 import subprocess
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict
@@ -223,19 +224,94 @@ def normalize_launch_event(
     }
 
 
-def _source_events(workflow: Dict[str, Any]) -> list[Dict[str, Any]]:
+# The public schedule API is rate limited (roughly 15 requests an hour
+# unauthenticated) and sometimes slow, while due actions are checked every
+# few seconds and the dashboard previews on every page view. So the
+# downloaded schedule is cached for refresh_interval_s, kept on disk to
+# survive restarts, and reused when a download fails.
+_schedule_cache_lock = threading.Lock()
+_schedule_cache: Dict[str, Any] = {}
+
+
+def _schedule_cache_path(config: Dict[str, Any] | None) -> str | None:
+    state_path = _state_path(config) if config else None
+    if not state_path:
+        return None
+    return os.path.join(os.path.dirname(state_path), "launch_schedule_cache.json")
+
+
+def _load_cached_schedule(url: str, path: str | None) -> Dict[str, Any] | None:
+    cached = _schedule_cache.get(url)
+    if cached is None and path and os.path.exists(path):
+        try:
+            with open(path, "r") as cache_file:
+                on_disk = json.load(cache_file)
+            if isinstance(on_disk, dict) and on_disk.get("url") == url:
+                cached = on_disk
+                _schedule_cache[url] = cached
+        except (OSError, ValueError):
+            cached = None
+    return cached
+
+
+def _store_cached_schedule(url: str, path: str | None, raw_data: Any) -> None:
+    entry = {"url": url, "fetched_at": time.time(), "data": raw_data}
+    _schedule_cache[url] = entry
+    if not path:
+        return
+    tmp_path = f"{path}.tmp-{os.getpid()}"
+    try:
+        with open(tmp_path, "w") as cache_file:
+            json.dump(entry, cache_file)
+        os.replace(tmp_path, path)
+    except OSError as exc:
+        logger.warning("Could not save launch schedule cache %s: %s", path, exc)
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+
+
+def _fetch_schedule_url(workflow: Dict[str, Any], config: Dict[str, Any] | None) -> Any:
+    url = str(workflow.get("schedule_url"))
+    max_age = max(60, int(float(workflow.get("refresh_interval_s") or 300)))
+    path = _schedule_cache_path(config)
+    with _schedule_cache_lock:
+        cached = _load_cached_schedule(url, path)
+        if cached and time.time() - float(cached.get("fetched_at") or 0) < max_age:
+            return cached["data"]
+        try:
+            response = requests.get(
+                url,
+                timeout=float(workflow.get("schedule_timeout_s") or 10),
+            )
+            response.raise_for_status()
+            raw_data = response.json()
+        except Exception as exc:
+            if cached is None:
+                raise
+            age_min = (time.time() - float(cached.get("fetched_at") or 0)) / 60
+            logger.warning(
+                "Launch schedule download failed (%s); using the copy from "
+                "%.0f minutes ago.",
+                exc,
+                age_min,
+            )
+            # Don't retry on every 15 s tick; wait about a minute.
+            cached["fetched_at"] = time.time() - max_age + 60
+            return cached["data"]
+        _store_cached_schedule(url, path, raw_data)
+        return raw_data
+
+
+def _source_events(
+    workflow: Dict[str, Any], config: Dict[str, Any] | None = None
+) -> list[Dict[str, Any]]:
     if isinstance(workflow.get("schedule_events"), list):
         raw_data = workflow.get("schedule_events")
     elif workflow.get("schedule_file"):
         with open(str(workflow.get("schedule_file")), "r") as schedule_file:
             raw_data = json.load(schedule_file)
     elif workflow.get("schedule_url"):
-        response = requests.get(
-            str(workflow.get("schedule_url")),
-            timeout=float(workflow.get("schedule_timeout_s") or 10),
-        )
-        response.raise_for_status()
-        raw_data = response.json()
+        raw_data = _fetch_schedule_url(workflow, config)
     else:
         raw_data = []
 
@@ -464,7 +540,7 @@ def preview_launch_workflow(
     default_post = int(workflow.get("default_post_seconds") or 600)
     lookahead_seconds = int(float(workflow.get("lookahead_hours") or 168) * 3600)
     events = []
-    for event in _source_events(workflow):
+    for event in _source_events(workflow, config):
         if event["launch_timestamp"] < now.timestamp() - default_post:
             continue
         if event["launch_timestamp"] > now.timestamp() + lookahead_seconds:
@@ -621,6 +697,11 @@ def _render_template(value: Any, context: Dict[str, Any]) -> Any:
     return value
 
 
+SETUP_ACTION_KINDS = {"pause_tour", "image_profile", "goto_preset", "record_start"}
+LATE_ACTION_GRACE_S = 3600
+MAX_ACTION_ATTEMPTS = 3
+
+
 def _camera_plan_actions(
     event: Dict[str, Any],
     plan_id: str,
@@ -632,7 +713,16 @@ def _camera_plan_actions(
     launch_ts = float(event["launch_timestamp"])
     actions = []
 
+    window_end_ts = launch_ts + post_seconds
+
     def add(kind: str, due_ts: float, config_key: str | None = None):
+        # Setup steps (aim, pause tour, start recording) are pointless once
+        # the launch window is over; wrap-up steps (stop, resume, download)
+        # still matter a while later.
+        if kind in SETUP_ACTION_KINDS:
+            expires_ts = window_end_ts
+        else:
+            expires_ts = due_ts + LATE_ACTION_GRACE_S
         action = {
             "key": f"{event['id']}:{plan_id}:{camera_name}:{kind}",
             "kind": kind,
@@ -640,6 +730,7 @@ def _camera_plan_actions(
             "plan": plan_id,
             "camera": camera_name,
             "due_at": datetime.fromtimestamp(due_ts, timezone.utc).isoformat(),
+            "expires_at": datetime.fromtimestamp(expires_ts, timezone.utc).isoformat(),
         }
         if config_key:
             action["config_key"] = config_key
@@ -696,11 +787,12 @@ def due_launch_actions(
     workflow = launch_workflow_config(config)
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     executed = ((state or {}).get("actions") or {}).keys()
+    failures = (state or {}).get("failures") or {}
     default_pre = int(workflow.get("default_pre_seconds") or 60)
     default_post = int(workflow.get("default_post_seconds") or 600)
     cameras = config.get("cameras") or {}
     actions = []
-    for event in _source_events(workflow):
+    for event in _source_events(workflow, config):
         for plan_id, plan in _plans(workflow):
             if not _bool_config(plan.get("enabled"), True):
                 continue
@@ -718,8 +810,15 @@ def due_launch_actions(
                     event, plan_id, camera_name, camera_plan, pre_seconds, post_seconds
                 ):
                     due_at = _parse_datetime(action["due_at"])
-                    if due_at and due_at <= now and action["key"] not in executed:
-                        actions.append(action)
+                    if not due_at or due_at > now or action["key"] in executed:
+                        continue
+                    expires_at = _parse_datetime(action.get("expires_at"))
+                    if expires_at and now > expires_at:
+                        continue
+                    attempts = failures.get(action["key"]) or {}
+                    if int(attempts.get("count") or 0) >= MAX_ACTION_ATTEMPTS:
+                        continue
+                    actions.append(action)
     return sorted(actions, key=lambda action: action["due_at"])
 
 
@@ -1976,7 +2075,22 @@ def run_due_launch_actions(
                 }
         except Exception as exc:
             results.append({"action": action, "error": str(exc)})
-    if not dry_run:
+            if not dry_run:
+                failure = state.setdefault("failures", {}).setdefault(
+                    action["key"], {"count": 0}
+                )
+                failure["count"] = int(failure.get("count") or 0) + 1
+                failure["last_error"] = str(exc)
+                failure["last_attempt_at"] = datetime.now(timezone.utc).isoformat()
+                logger.warning(
+                    "Launch action %s failed (attempt %s of %s): %s",
+                    action["key"],
+                    failure["count"],
+                    MAX_ACTION_ATTEMPTS,
+                    exc,
+                )
+    # Only write when something ran; this is checked every few seconds.
+    if not dry_run and actions:
         save_launch_state(config, state)
     return {
         "ok": True,

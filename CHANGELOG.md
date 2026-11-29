@@ -6,6 +6,16 @@ All notable changes to aredn-timelapse-server are documented in this file.
 
 ### Fixed
 
+- Launch actions could fire up to `refresh_interval_s` late (15 min on
+  the production config), so a recording meant to start 60 s before
+  launch could miss it. Due actions are now checked every 15 s; the
+  schedule is still downloaded at most once per `refresh_interval_s`,
+  cached on disk (`launch_schedule_cache.json`), shared with the
+  dashboard preview, and reused when a download fails or times out
+  instead of aborting the whole run.
+- Setup actions (aim, pause tour, start recording) are skipped once the
+  launch window is over, wrap-up actions after an hour, and a failing
+  action is retried at most 3 times instead of forever.
 - Startup took about 3 minutes on a large archive before the archive,
   timelapse and launch threads started, because the stale-file cleanup
   globbed every day folder twice (a full listing of every photo). It now
