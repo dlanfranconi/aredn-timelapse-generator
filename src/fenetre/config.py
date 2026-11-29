@@ -1394,6 +1394,14 @@ def _validate_cameras(cfg: Dict, errors) -> Dict:
             cam_out["disabled"] = _bool(
                 cam.get("disabled"), f"cameras.{name}.disabled", errors
             )
+        if cam.get("maintenance") is not None:
+            cam_out["maintenance"] = _bool(
+                cam.get("maintenance"), f"cameras.{name}.maintenance", errors
+            )
+        if cam.get("maintenance_note") is not None:
+            cam_out["maintenance_note"] = _str(
+                cam.get("maintenance_note"), f"cameras.{name}.maintenance_note", errors
+            )
 
         cam_out["timeout_s"] = _int(
             cam.get("timeout_s"),

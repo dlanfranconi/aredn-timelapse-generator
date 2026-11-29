@@ -1299,7 +1299,8 @@ GUIDED_CAMERA_KEYS = {
     "snapshot_template",
     "rtsp_template",
     "description",
-    "disabled",
+    "maintenance",
+    "maintenance_note",
     "public",
     "visibility",
     "hidden",
@@ -1472,6 +1473,11 @@ def _build_camera_config(
 
     if payload.get("disabled"):
         camera["disabled"] = True
+    if payload.get("maintenance"):
+        camera["maintenance"] = True
+        maintenance_note = str(payload.get("maintenance_note") or "").strip()
+        if maintenance_note:
+            camera["maintenance_note"] = maintenance_note[:300]
     visibility = payload.get("visibility")
     if visibility not in {"public", "authenticated", "hidden"}:
         if payload.get("hidden"):

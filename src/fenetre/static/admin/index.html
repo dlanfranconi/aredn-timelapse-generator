@@ -263,6 +263,10 @@
                         <option value="authenticated">Logged-in users</option>
                         <option value="hidden">Hidden</option>
                     </select>
+                    <label><input id="newCameraMaintenance" type="checkbox"> Down for maintenance</label>
+                    <p class="field-hint">Pauses captures and timelapses. The camera stays listed with its last snapshot and a maintenance note.</p>
+                    <label for="newCameraMaintenanceNote">Maintenance note (optional)</label>
+                    <input id="newCameraMaintenanceNote" type="text" maxlength="300" autocomplete="off" placeholder="e.g. Back after the tower work on Dec 5">
                     <label><input id="newCameraCacheBust" type="checkbox" checked> Cache bust URL</label>
                     <label><input id="newCameraMozjpeg" type="checkbox" checked> Optimize JPEGs</label>
                     <label><input id="newCameraTimelapse" type="checkbox" checked> Create timelapses</label>
@@ -487,18 +491,22 @@
         </div>
 
         <section class="quick-settings advanced-config-note">
-            <h2>Advanced Config Editor</h2>
-            <p>Use the guided controls above for common changes. The raw editor below rewrites the full YAML config and is intended for advanced edits only.</p>
+            <div class="section-header">
+                <h2>Advanced Config Editor</h2>
+                <button id="toggleAdvancedConfigBtn" type="button" aria-expanded="false" aria-controls="advancedConfigBody">Show</button>
+            </div>
+            <p>Raw editor for settings the controls above don't cover (timelapse, storage, go2rtc, servers). Cameras and users aren't shown here: use the Cameras panel and Manage Users. "Save to config.yaml" keeps them as they are.</p>
+            <div id="advancedConfigBody" hidden>
+                <div id="configFormContainer">
+                    <!-- Dynamic form will be rendered here by JavaScript -->
+                    <p>Click "Load Current Config" to view and edit.</p>
+                </div>
+            </div>
         </section>
-
-        <div id="configFormContainer">
-            <!-- Dynamic form will be rendered here by JavaScript -->
-            <p>Click "Load Current Config" to view and edit.</p>
-        </div>
 
         <footer id="appFooter" class="app-footer"></footer>
     </div>
 
-    <script src="/static/admin/app.js?v=20260824-privacy-radius"></script>
+    <script src="/static/admin/app.js?v=20261129-maintenance-tidy-admin"></script>
 </body>
 </html>

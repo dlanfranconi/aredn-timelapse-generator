@@ -78,6 +78,19 @@ def _camera_timelapse_enabled(cam_conf: Dict[str, Any]) -> bool:
     return True
 
 
+def camera_in_maintenance(cam_conf: Dict[str, Any]) -> bool:
+    return cam_conf.get("maintenance") is True
+
+
+def camera_capture_paused(cam_conf: Dict[str, Any]) -> bool:
+    """Whether captures (and timelapse generation) are stopped for a camera.
+
+    `disabled` stops it quietly; `maintenance` stops it but keeps it listed
+    with its last snapshot and a "down for maintenance" note.
+    """
+    return bool(cam_conf.get("disabled", False)) or camera_in_maintenance(cam_conf)
+
+
 def camera_visibility(cam_conf: Dict[str, Any]) -> str:
     visibility = cam_conf.get("visibility")
     if visibility in {"public", "authenticated", "hidden"}:
@@ -160,7 +173,13 @@ def build_cameras_metadata(
             "visibility": visibility,
             "ptz": public_ptz_metadata(cam_conf.get("ptz") or {}),
         }
-        if include_go2rtc:
+        if camera_in_maintenance(cam_conf):
+            metadata["maintenance"] = True
+            note = str(cam_conf.get("maintenance_note") or "").strip()
+            if note:
+                metadata["maintenance_note"] = note
+        # No live view for a camera that is down for maintenance.
+        if include_go2rtc and not camera_in_maintenance(cam_conf):
             go2rtc_metadata = build_go2rtc_metadata(cam, cam_conf, global_config or {})
             if go2rtc_metadata:
                 metadata["go2rtc"] = go2rtc_metadata

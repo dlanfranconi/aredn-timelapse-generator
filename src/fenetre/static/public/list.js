@@ -1039,8 +1039,13 @@ function applyCameraMetadata(camera, listItem, metadata, options = {}) {
     filenameLink.href = fullImageUrl;
 
     if (imageDate) {
-        lastPictureTime.textContent = `Last picture: ${imageDate.toLocaleString()}`;
-        status.className = `status ${(new Date() - imageDate) < 180000 ? 'online' : 'offline'}`;
+        if (camera.maintenance) {
+            lastPictureTime.textContent = `Last picture before maintenance: ${imageDate.toLocaleString()}`;
+            status.className = 'status maintenance';
+        } else {
+            lastPictureTime.textContent = `Last picture: ${imageDate.toLocaleString()}`;
+            status.className = `status ${(new Date() - imageDate) < 180000 ? 'online' : 'offline'}`;
+        }
     }
 
     if (metadata.iso || metadata.shutter_speed) {
@@ -1127,6 +1132,7 @@ function createCameraListItem(camera) {
             <img src="" alt="${escapedDisplayName} thumbnail">
             <div class="camera-info">
                 <div class="camera-name">${escapedDisplayName}</div>
+                <div class="maintenance-note" hidden></div>
                 <div class="camera-description"></div>
                 <div class="last-picture-time">Loading...</div>
                 <div class="camera-metadata"></div>
@@ -1670,6 +1676,16 @@ function updateCamera(camera, cameraData) {
     thumbImg.alt = `${displayName} thumbnail`;
     detailsImg.alt = `Full image for ${displayName}`;
 
+    const maintenanceNote = listItem.querySelector('.maintenance-note');
+    const inMaintenance = camera.maintenance === true;
+    listItem.classList.toggle('maintenance', inMaintenance);
+    maintenanceNote.hidden = !inMaintenance;
+    maintenanceNote.textContent = inMaintenance
+        ? (camera.maintenance_note
+            ? `Down for maintenance: ${camera.maintenance_note}`
+            : 'Down for maintenance')
+        : '';
+
     if (camera.description) {
         cameraDescription.textContent = camera.description;
         cameraDescription.style.display = 'block';
@@ -1701,7 +1717,14 @@ function updateCamera(camera, cameraData) {
     if (!timelapseEnabled) {
         linkTimelapseToday.style.display = 'none';
         timelapseArchiveSelect.style.display = 'none';
+    } else if (inMaintenance) {
+        // Nothing is being captured today; keep the archive of past days.
+        linkTimelapseToday.style.display = 'none';
+        timelapseArchiveSelect.style.display = '';
+        updateTimelapseArchiveSelect(camera, timelapseArchiveSelect, todayStr);
     } else {
+        linkTimelapseToday.style.display = '';
+        timelapseArchiveSelect.style.display = '';
         configureTodayTimelapseLink(linkTimelapseToday, camera, todayStr, cameraData);
         updateTimelapseArchiveSelect(camera, timelapseArchiveSelect, todayStr);
     }

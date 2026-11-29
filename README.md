@@ -202,6 +202,25 @@ cameras:
 
 Older configs with `public: false` are treated as `visibility: authenticated`.
 
+### Maintenance Mode
+
+When a camera is temporarily offline (tower work, a swap, a dead radio link), open it in the admin dashboard with **Edit Selected Camera** and tick **Down for maintenance**, optionally with a note. Fenetre then:
+
+- stops capturing from it and stops building its timelapses,
+- keeps it on the main page (following its normal visibility) showing its last snapshot, an amber status dot, and a "Down for maintenance" badge with your note,
+- keeps its past timelapses browsable, and drops its live view from go2rtc.
+
+Untick the box to resume. The same thing in `config.yaml`:
+
+```yaml
+cameras:
+  north-ridge:
+    maintenance: true
+    maintenance_note: Back after the tower work on Dec 5
+```
+
+`disabled: true` also stops captures, but without the badge. Use `visibility: hidden` to remove a camera from the main page entirely.
+
 ### Map Location Privacy
 
 By default, a camera's exact coordinates are never shown on the public map. Instead it draws a 1200m-radius circle around a randomly jittered center point, so the camera's real location stays inside the circle without being pinpointed. This is controlled per-camera from the guided camera editor's "Show approximate location only" toggle, or directly in config:

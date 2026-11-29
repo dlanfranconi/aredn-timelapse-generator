@@ -1308,3 +1308,23 @@ h1 {
     font-size: 0.8em;
     color: #888;
 }
+
+.camera-state-tag {
+    display: inline-block;
+    margin-left: 8px;
+    padding: 0 6px;
+    border-radius: 3px;
+    font-size: 0.8em;
+    font-weight: 600;
+    vertical-align: middle;
+}
+.camera-state-tag.maintenance {
+    color: #6b4e00;
+    background-color: #fff3cd;
+    border: 1px solid #e0c36b;
+}
+.camera-state-tag.disabled {
+    color: #555;
+    background-color: #eee;
+    border: 1px solid #ccc;
+}

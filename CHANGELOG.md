@@ -6,6 +6,8 @@ All notable changes to aredn-timelapse-server are documented in this file.
 
 ### Fixed
 
+- Saving a camera from the guided Edit Camera dialog no longer clears its
+  `disabled` flag (the dialog has no Disabled control, so it was dropped).
 - Public camera page rendering blank. The page loaded Leaflet and
   Leaflet.markercluster from unpkg without a version, and
   Leaflet.markercluster 2.0.0 (published 2026-11-25) is an ES module that
@@ -22,6 +24,12 @@ All notable changes to aredn-timelapse-server are documented in this file.
 
 ### Added
 
+- Camera maintenance mode. **Down for maintenance** (with an optional note)
+  in the admin camera editor, or `maintenance: true` / `maintenance_note`
+  in `config.yaml`, pauses a camera's captures and timelapses while keeping
+  it on the main page with its last snapshot and a "Down for maintenance"
+  badge. Its past timelapses stay browsable; its go2rtc live view is
+  dropped. The admin camera list tags maintenance and disabled cameras.
 - `timelapse.daily_timelapse.target_size_MB` (default `20`) caps each daily
   timelapse's peak bitrate from the day's frame count so the file lands at
   or under that size, keeping archive clips watchable over the mesh.
@@ -41,6 +49,10 @@ All notable changes to aredn-timelapse-server are documented in this file.
 
 ### Changed
 
+- The admin page's raw config editor is now collapsed behind a Show button,
+  starts with every section collapsed, and no longer repeats the cameras
+  and users sections, which have their own guided editors. Saving from it
+  keeps cameras and users exactly as loaded.
 - The Docker image sets `MALLOC_ARENA_MAX=2` to limit glibc malloc arena
   fragmentation across the per-camera capture threads. Measured with 12
   concurrent 4K captures: 1121 MB peak before, 445 MB with this plus the

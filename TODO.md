@@ -27,7 +27,6 @@ This file tracks current follow-up work for the AREDN/IP camera server fork. Old
 
 ## Operations
 
-- Add an admin maintenance mode indicator for hidden cameras.
 - Add documented reverse-proxy examples that preserve Fenetre auth and do not expose `/srv/fenetre/data` directly.
 
 ## Security

@@ -118,6 +118,7 @@ from fenetre.timelapse import (
 from fenetre.ui_utils import copy_public_html_files
 from fenetre.cameras_metadata import (
     build_cameras_metadata,
+    camera_capture_paused,
     camera_visibility,
     write_cameras_metadata,
 )
@@ -1510,7 +1511,7 @@ def discover_camera_timelapses(
 
 def is_camera_timelapse_enabled(camera_name: str) -> bool:
     camera_cfg = cameras_config.get(camera_name, {})
-    if camera_cfg.get("disabled", False):
+    if camera_capture_paused(camera_cfg):
         return False
     if camera_cfg.get("generate_timelapse") is False:
         return False
@@ -3261,7 +3262,7 @@ def manage_camera_threads():
             and managed_camera_config != current_camera_config
         )
         disabled = bool(
-            current_camera_config and current_camera_config.get("disabled", False)
+            current_camera_config and camera_capture_paused(current_camera_config)
         )
         if cam_name not in current_camera_names or disabled or config_changed:
             reason = "changed" if config_changed else "removed or disabled"
@@ -3298,7 +3299,7 @@ def manage_camera_threads():
     # Start threads for new or enabled cameras
     for cam_name, cam_conf in cameras_config.items():
         if (
-            cam_conf.get("disabled", False)
+            camera_capture_paused(cam_conf)
             or cam_conf.get("source") == "external_website"
         ):
             continue

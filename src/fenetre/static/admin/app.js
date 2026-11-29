@@ -153,6 +153,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const newCameraRtspTemplate = document.getElementById('newCameraRtspTemplate');
     const newCameraCaptureSource = document.getElementById('newCameraCaptureSource');
     const newCameraVisibility = document.getElementById('newCameraVisibility');
+    const newCameraMaintenanceNote = document.getElementById('newCameraMaintenanceNote');
     const newCameraUrl = document.getElementById('newCameraUrl');
     const newCameraSnapshotUsername = document.getElementById('newCameraSnapshotUsername');
     const newCameraSnapshotPassword = document.getElementById('newCameraSnapshotPassword');
@@ -1538,6 +1539,15 @@ document.addEventListener('DOMContentLoaded', () => {
             const strong = document.createElement('strong');
             strong.textContent = displayName;
             nameWrap.appendChild(strong);
+            const stateLabel = camera.maintenance === true
+                ? 'maintenance'
+                : (camera.disabled === true ? 'disabled' : '');
+            if (stateLabel) {
+                const tag = document.createElement('span');
+                tag.className = `camera-state-tag ${stateLabel}`;
+                tag.textContent = stateLabel;
+                nameWrap.appendChild(tag);
+            }
             if (displayName !== cameraName) {
                 const small = document.createElement('small');
                 small.textContent = cameraName;
@@ -1855,6 +1865,8 @@ document.addEventListener('DOMContentLoaded', () => {
         resetSensitiveInput(newCameraRtspUrl, toggleNewCameraRtspUrlBtn);
         resetSensitiveInput(newCameraPtzRtspUrl, toggleNewCameraPtzRtspUrlBtn);
         setSelectValue('newCameraVisibility', 'public');
+        setCheckboxValue('newCameraMaintenance', false);
+        setInputValue('newCameraMaintenanceNote', '');
         setCheckboxValue('newCameraCacheBust', true);
         setCheckboxValue('newCameraMozjpeg', true);
         setCheckboxValue('newCameraTimelapse', true);
@@ -1970,6 +1982,8 @@ document.addEventListener('DOMContentLoaded', () => {
         setInputValue('newCameraTimeout', camera.timeout_s ?? 15);
         setInputValue('newCameraFailureRetry', camera.capture_failure_interval_s ?? 60);
         setSelectValue('newCameraVisibility', visibilityForCamera(camera));
+        setCheckboxValue('newCameraMaintenance', camera.maintenance === true);
+        setInputValue('newCameraMaintenanceNote', camera.maintenance_note || '');
         setCheckboxValue('newCameraCacheBust', camera.cache_bust !== false);
         setCheckboxValue('newCameraMozjpeg', camera.mozjpeg_optimize === true);
         setCheckboxValue('newCameraTimelapse', camera.timelapse_enabled !== false && camera.generate_timelapse !== false);
@@ -2538,6 +2552,8 @@ document.addEventListener('DOMContentLoaded', () => {
             public: visibility === 'public',
             visibility,
             hidden: visibility === 'hidden',
+            maintenance: checked('newCameraMaintenance'),
+            maintenance_note: checked('newCameraMaintenance') ? newCameraMaintenanceNote.value.trim() : '',
             cache_bust: checked('newCameraCacheBust'),
             gather_metrics: true,
             mozjpeg_optimize: checked('newCameraMozjpeg'),
@@ -2792,11 +2808,27 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
+    // Top-level sections with their own guided editor (Cameras panel, Manage
+    // Users). The raw editor doesn't render them; saveConfiguration() copies
+    // them unchanged from the loaded config so a raw save never drops them.
+    const guidedConfigSections = ['cameras', 'users'];
+
+    // Start every top-level section of the raw editor collapsed so the page
+    // stays short.
+    function collapseTopLevelSection(parentKey, key, legend, content) {
+        if (parentKey !== '') {
+            return;
+        }
+        legend.classList.add('collapsed');
+        content.classList.add('collapsed');
+    }
+
     function renderConfigForm(data, parentElement, parentKey = '') {
         parentElement.innerHTML = ''; // Clear previous form
 
         for (const key in data) {
             if (!data.hasOwnProperty(key)) continue;
+            if (parentKey === '' && guidedConfigSections.includes(key)) continue;
 
             const value = data[key];
             const currentKey = parentKey ? `${parentKey}.${key}` : key;
@@ -2869,6 +2901,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
                 const content = document.createElement('div');
                 content.className = 'collapsible-content';
+                collapseTopLevelSection(parentKey, key, legend, content);
                 fieldset.dataset.key = currentKey;
                 fieldset.dataset.type = 'array';
                 fieldset.dataset.name = key;
@@ -2896,6 +2929,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
                 const content = document.createElement('div');
                 content.className = 'collapsible-content';
+                collapseTopLevelSection(parentKey, key, legend, content);
                 fieldset.dataset.key = currentKey;
                 fieldset.dataset.type = 'object';
                 fieldset.dataset.name = key;
@@ -3266,6 +3300,13 @@ document.addEventListener('DOMContentLoaded', () => {
         if (configData.hasOwnProperty('config') && Object.keys(configData).length === 1) {
             configData = configData.config;
         }
+        // Cameras and users aren't in the raw editor (they have guided
+        // editors); carry them over exactly as loaded.
+        guidedConfigSections.forEach(section => {
+            if (loadedConfigData && Object.prototype.hasOwnProperty.call(loadedConfigData, section)) {
+                configData[section] = structuredClone(loadedConfigData[section]);
+            }
+        });
 
         applySiteInputsToConfig(configData);
         applyLaunchInputsToConfig(configData);
@@ -3401,6 +3442,17 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // Add event listener for collapsible sections
+    const toggleAdvancedConfigBtn = document.getElementById('toggleAdvancedConfigBtn');
+    const advancedConfigBody = document.getElementById('advancedConfigBody');
+    if (toggleAdvancedConfigBtn && advancedConfigBody) {
+        toggleAdvancedConfigBtn.addEventListener('click', () => {
+            const show = advancedConfigBody.hidden;
+            advancedConfigBody.hidden = !show;
+            toggleAdvancedConfigBtn.textContent = show ? 'Hide' : 'Show';
+            toggleAdvancedConfigBtn.setAttribute('aria-expanded', String(show));
+        });
+    }
+
     configFormContainer.addEventListener('click', function(event) {
         if (event.target.classList.contains('collapsible')) {
             event.target.classList.toggle('collapsed');
