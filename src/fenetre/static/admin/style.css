@@ -1425,3 +1425,127 @@ h1 {
     background-color: #eee;
     border: 1px solid #ccc;
 }
+
+/* System panel */
+.system-updated {
+    color: #666;
+    font-size: 0.85em;
+}
+
+.system-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 10px;
+}
+
+.system-card {
+    display: grid;
+    gap: 4px;
+    align-content: start;
+    padding: 10px;
+    border: 1px solid #ddd;
+    border-radius: 4px;
+    background: #fff;
+    min-width: 0;
+}
+
+.system-card small {
+    color: #666;
+}
+
+.system-label {
+    color: #555;
+    font-size: 0.8rem;
+    font-weight: bold;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+}
+
+.system-value {
+    font-size: 1.35rem;
+    font-weight: bold;
+}
+
+.system-alert {
+    color: #b02a37;
+}
+
+.system-meter {
+    height: 6px;
+    border-radius: 3px;
+    background: #e9ecef;
+    overflow: hidden;
+}
+
+.system-meter span {
+    display: block;
+    height: 100%;
+    background: #28a745;
+}
+
+.system-meter.level-warn span {
+    background: #e0a800;
+}
+
+.system-meter.level-high span {
+    background: #dc3545;
+}
+
+.system-spark {
+    width: 100%;
+    height: 34px;
+    display: block;
+}
+
+.system-spark polyline {
+    fill: none;
+    stroke: #007bff;
+    stroke-width: 1.5;
+    vector-effect: non-scaling-stroke;
+}
+
+.system-facts {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 3px;
+}
+
+.system-facts li {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.system-facts span {
+    color: #555;
+}
+
+.system-processes {
+    margin-top: 10px;
+}
+
+.system-processes summary {
+    cursor: pointer;
+    color: #0056b3;
+}
+
+.system-processes table {
+    width: 100%;
+    margin-top: 6px;
+    border-collapse: collapse;
+    font-size: 0.9em;
+}
+
+.system-processes th,
+.system-processes td {
+    padding: 4px 6px;
+    border-bottom: 1px solid #e5e5e5;
+    text-align: left;
+}
+
+.system-processes td:nth-child(n+2),
+.system-processes th:nth-child(n+2) {
+    text-align: right;
+}

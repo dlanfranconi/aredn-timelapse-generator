@@ -626,6 +626,186 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
+    // --- System panel: container CPU/memory, host memory, fenetre work ---
+    const systemSummary = document.getElementById('systemSummary');
+    const systemUpdated = document.getElementById('systemUpdated');
+    const SYSTEM_POLL_MS = 5000;
+    const SYSTEM_HISTORY = 60; // 5 minutes at 5 s
+    const systemHistory = { cpu: [], memory: [] };
+    let systemPollTimer = null;
+    let systemPolling = false;
+
+    function sparkline(values, max, label) {
+        const width = 160;
+        const height = 34;
+        if (values.length < 2 || !(max > 0)) {
+            return '';
+        }
+        const step = width / (SYSTEM_HISTORY - 1);
+        const offset = (SYSTEM_HISTORY - values.length) * step;
+        const points = values.map((value, index) => {
+            const y = height - 2 - Math.min(1, Math.max(0, value / max)) * (height - 4);
+            return `${(offset + index * step).toFixed(1)},${y.toFixed(1)}`;
+        }).join(' ');
+        return `<svg class="system-spark" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="${escapeHtml(label)}"><polyline points="${points}" /></svg>`;
+    }
+
+    function levelClass(fraction) {
+        if (fraction >= 0.9) return 'level-high';
+        if (fraction >= 0.75) return 'level-warn';
+        return 'level-ok';
+    }
+
+    function meter(fraction) {
+        const pct = Math.round(Math.min(1, Math.max(0, fraction)) * 100);
+        return `<div class="system-meter ${levelClass(fraction)}"><span style="width:${pct}%"></span></div>`;
+    }
+
+    function formatUptime(seconds) {
+        if (!Number.isFinite(seconds)) return '';
+        const days = Math.floor(seconds / 86400);
+        const hours = Math.floor((seconds % 86400) / 3600);
+        const minutes = Math.floor((seconds % 3600) / 60);
+        if (days) return `${days}d ${hours}h`;
+        if (hours) return `${hours}h ${minutes}m`;
+        return `${minutes}m`;
+    }
+
+    function renderSystemStats(data) {
+        const cpu = data.cpu || {};
+        const memory = data.memory;
+        const host = data.host || {};
+        const hostMemory = host.memory;
+        const runtime = data.runtime || {};
+        const cores = cpu.limit_cores || cpu.host_cores || 1;
+        const cpuMax = cores * 100;
+
+        if (Number.isFinite(cpu.percent)) {
+            systemHistory.cpu.push(cpu.percent);
+        }
+        if (memory && Number.isFinite(memory.used_bytes)) {
+            systemHistory.memory.push(memory.used_bytes);
+        }
+        Object.values(systemHistory).forEach(list => {
+            while (list.length > SYSTEM_HISTORY) list.shift();
+        });
+
+        const cards = [];
+        if (Number.isFinite(cpu.percent)) {
+            const coreText = cpu.limit_cores
+                ? `limit ${cpu.limit_cores.toFixed(1)} cores`
+                : `${cpu.host_cores} cores`;
+            cards.push(`
+                <div class="system-card">
+                    <div class="system-label">CPU</div>
+                    <div class="system-value">${cpu.percent.toFixed(0)}%</div>
+                    <small>100% = one core · ${escapeHtml(coreText)}</small>
+                    ${meter(cpu.percent / cpuMax)}
+                    ${sparkline(systemHistory.cpu, Math.min(cpuMax, Math.max(100, ...systemHistory.cpu) * 1.2), 'CPU over the last 5 minutes')}
+                </div>`);
+        }
+        if (memory) {
+            const limit = memory.limit_bytes;
+            const fraction = limit ? memory.used_bytes / limit : 0;
+            const limitText = limit ? ` of ${formatBytes(limit)}` : ' (no limit)';
+            const oom = memory.oom_kills ? ` · <strong class="system-alert">${memory.oom_kills} out-of-memory kills</strong>` : '';
+            cards.push(`
+                <div class="system-card">
+                    <div class="system-label">Memory</div>
+                    <div class="system-value">${formatBytes(memory.used_bytes)}</div>
+                    <small>${escapeHtml(limitText)}${limit ? ` · ${Math.round(fraction * 100)}%` : ''}${oom}</small>
+                    ${limit ? meter(fraction) : ''}
+                    ${sparkline(systemHistory.memory, limit || Math.max(...systemHistory.memory) * 1.2, 'Memory over the last 5 minutes')}
+                </div>`);
+        }
+        if (hostMemory) {
+            const usedFraction = 1 - hostMemory.available_bytes / hostMemory.total_bytes;
+            const load = Array.isArray(host.load_average)
+                ? host.load_average.map(value => value.toFixed(2)).join(' / ')
+                : 'n/a';
+            const swapUsed = hostMemory.swap_total_bytes - hostMemory.swap_free_bytes;
+            cards.push(`
+                <div class="system-card">
+                    <div class="system-label">Host</div>
+                    <div class="system-value">${formatBytes(hostMemory.available_bytes)} free</div>
+                    <small>of ${formatBytes(hostMemory.total_bytes)} RAM${swapUsed > 0 ? ` · swap ${formatBytes(swapUsed)}` : ''}</small>
+                    ${meter(usedFraction)}
+                    <small>Load (1/5/15 min): ${escapeHtml(load)} on ${cpu.host_cores} cores</small>
+                </div>`);
+        }
+        if (data.runtime) {
+            const queue = runtime.timelapse_queue;
+            cards.push(`
+                <div class="system-card">
+                    <div class="system-label">Fenetre</div>
+                    <ul class="system-facts">
+                        <li><span>Cameras capturing</span><strong>${runtime.cameras_capturing} / ${runtime.cameras_configured}</strong></li>
+                        <li><span>Image jobs</span><strong>${runtime.image_jobs_active} / ${runtime.image_jobs_limit}</strong></li>
+                        <li><span>Timelapse encodes running</span><strong>${data.encoders_running ?? 0}</strong></li>
+                        <li><span>Timelapse queue</span><strong>${queue === null || queue === undefined ? 'n/a' : queue}</strong></li>
+                        <li><span>Uptime</span><strong>${escapeHtml(formatUptime(runtime.uptime_s))}</strong></li>
+                    </ul>
+                </div>`);
+        }
+
+        const processes = Array.isArray(data.processes) ? data.processes : [];
+        const processRows = processes.map(proc => `
+            <tr><td>${escapeHtml(proc.name)}</td><td>${proc.pid}</td><td>${proc.cpu_percent.toFixed(1)}%</td><td>${formatBytes(proc.rss_bytes)}</td></tr>`).join('');
+        const processTable = processRows ? `
+            <details class="system-processes">
+                <summary>Top processes</summary>
+                <table>
+                    <thead><tr><th>Process</th><th>PID</th><th>CPU</th><th>Memory</th></tr></thead>
+                    <tbody>${processRows}</tbody>
+                </table>
+            </details>` : '';
+
+        const wasOpen = systemSummary.querySelector('.system-processes')?.open;
+        systemSummary.innerHTML = `<div class="system-grid">${cards.join('')}</div>${processTable}`;
+        if (wasOpen) {
+            const details = systemSummary.querySelector('.system-processes');
+            if (details) details.open = true;
+        }
+        systemUpdated.textContent = `Updated ${new Date().toLocaleTimeString()}`;
+    }
+
+    async function pollSystemStats() {
+        if (systemPolling) return;
+        systemPolling = true;
+        try {
+            const response = await fetch('/api/system/stats', { cache: 'no-store' });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) {
+                throw new Error(data.error || `HTTP error! status: ${response.status}`);
+            }
+            renderSystemStats(data);
+        } catch (error) {
+            systemUpdated.textContent = `Update failed: ${error.message}`;
+        } finally {
+            systemPolling = false;
+        }
+    }
+
+    function startSystemPolling() {
+        if (systemPollTimer || document.hidden) return;
+        pollSystemStats();
+        systemPollTimer = setInterval(pollSystemStats, SYSTEM_POLL_MS);
+    }
+
+    function stopSystemPolling() {
+        clearInterval(systemPollTimer);
+        systemPollTimer = null;
+    }
+
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden) {
+            stopSystemPolling();
+        } else {
+            startSystemPolling();
+        }
+    });
+    startSystemPolling();
+
     async function loadStorageSummary() {
         storageSummary.textContent = 'Loading storage usage...';
         try {

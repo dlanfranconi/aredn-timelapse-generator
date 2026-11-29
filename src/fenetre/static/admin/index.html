@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Fenetre Configuration</title>
-    <link rel="stylesheet" href="/static/admin/style.css?v=20261129-enable-toggle">
+    <link rel="stylesheet" href="/static/admin/style.css?v=20261129-system-panel">
 </head>
 <body>
     <div class="container">
@@ -38,6 +38,14 @@
                 <option value="private">Private</option>
             </select>
             <button id="saveSiteNameBtn" type="button" disabled>Save site settings</button>
+        </section>
+
+        <section class="quick-settings system-monitor" aria-live="off">
+            <div class="section-header">
+                <h2>System</h2>
+                <span id="systemUpdated" class="system-updated"></span>
+            </div>
+            <div id="systemSummary" class="system-summary">Loading system stats...</div>
         </section>
 
         <section class="quick-settings storage-summary">
@@ -507,6 +515,6 @@
         <footer id="appFooter" class="app-footer"></footer>
     </div>
 
-    <script src="/static/admin/app.js?v=20261129-enable-toggle"></script>
+    <script src="/static/admin/app.js?v=20261129-system-panel"></script>
 </body>
 </html>

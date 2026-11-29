@@ -1790,6 +1790,27 @@ def get_config():
         return jsonify({"error": f"Error reading configuration: {str(e)}"}), 500
 
 
+@app.route("/api/system/stats", methods=["GET"])
+def system_stats_api():
+    from fenetre.system_stats import default_sampler
+
+    try:
+        stats = default_sampler.sample()
+    except Exception as e:
+        logger.exception("System stats failed")
+        return jsonify({"error": f"System stats unavailable: {e}"}), 500
+    provider = app.config.get("RUNTIME_STATS_PROVIDER")
+    stats["runtime"] = None
+    if callable(provider):
+        try:
+            stats["runtime"] = provider()
+        except Exception:
+            logger.exception("Runtime stats provider failed")
+    response = jsonify(stats)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @app.route("/api/storage/summary", methods=["GET"])
 def storage_summary():
     try:

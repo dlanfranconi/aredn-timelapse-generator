@@ -364,11 +364,57 @@ def configure_image_job_slots(global_cfg: Dict) -> None:
         logger.info("Concurrent image jobs limited to %d.", size)
 
 
+_image_jobs_active = 0
+_image_jobs_active_lock = threading.Lock()
+_process_started_at = time.time()
+
+
 @contextlib.contextmanager
 def image_job_slot():
+    global _image_jobs_active
     slots = _image_job_slots
     with slots:
-        yield
+        with _image_jobs_active_lock:
+            _image_jobs_active += 1
+        try:
+            yield
+        finally:
+            with _image_jobs_active_lock:
+                _image_jobs_active -= 1
+
+
+def _timelapse_queue_length() -> Optional[int]:
+    if not timelapse_queue_file:
+        return None
+    try:
+        with timelapse_queue_lock:
+            with open(timelapse_queue_file, "r") as f:
+                return sum(1 for line in f if line.strip())
+    except OSError:
+        return None
+
+
+def runtime_stats() -> Dict:
+    """In-process counters for the admin dashboard's System panel."""
+
+    def alive(entry):
+        return any(
+            isinstance(t, Thread) and t.is_alive() for t in (entry or {}).values()
+        )
+
+    cameras = globals().get("cameras_config") or {}
+    return {
+        "uptime_s": int(time.time() - _process_started_at),
+        "image_jobs_active": _image_jobs_active,
+        "image_jobs_limit": _image_job_slots_size,
+        "cameras_configured": len(cameras),
+        "cameras_capturing": sum(
+            1 for entry in list(active_camera_threads.values()) if alive(entry)
+        ),
+        "timelapse_queue": _timelapse_queue_length(),
+        "archive_queue": len(archive_q),
+        "frequent_timelapse_queue": len(frequent_timelapse_q),
+    }
 
 
 def derive_global_config(global_cfg: Dict) -> Dict:
@@ -2835,6 +2881,7 @@ def run_admin_server_func(
     flask_app.config["FENETRE_CONFIG_FILE"] = fenetre_config_file
     flask_app.config["FENETRE_PID_FILE_PATH"] = fenetre_pid_file
     flask_app.config["EXIT_EVENT"] = exit_event
+    flask_app.config["RUNTIME_STATS_PROVIDER"] = runtime_stats
 
     global admin_server_instance_global
     try:

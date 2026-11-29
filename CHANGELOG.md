@@ -31,6 +31,12 @@ All notable changes to aredn-timelapse-server are documented in this file.
 
 ### Added
 
+- System panel at the top of the admin page, refreshed every 5 s while
+  the tab is visible: container CPU and memory (against the Docker limit,
+  with 5-minute trend lines and out-of-memory kill count), host free RAM
+  and load, cameras capturing, image-job slots in use, running encodes,
+  timelapse queue length, and the top processes in the container. Backed
+  by `GET /api/system/stats` (cgroup v2 and /proc; no new dependencies).
 - Camera maintenance mode. **Down for maintenance** (with an optional note)
   in the admin camera editor, or `maintenance: true` / `maintenance_note`
   in `config.yaml`, pauses a camera's captures and timelapses while keeping
