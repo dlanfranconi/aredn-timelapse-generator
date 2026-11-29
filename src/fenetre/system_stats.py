@@ -132,12 +132,41 @@ def _process_samples(proc_root: str = PROC_ROOT) -> Dict[int, Dict]:
         name = stat_text[stat_text.find("(") + 1 : close]
         fields = stat_text[close + 2 :].split()
         try:
+            ppid = int(fields[1])
             ticks = int(fields[11]) + int(fields[12])
             rss = int(fields[21]) * _PAGE_SIZE
         except (IndexError, ValueError):
             continue
-        samples[int(pid)] = {"name": name, "ticks": ticks, "rss_bytes": rss}
+        cmdline = ""
+        if name == "ffmpeg":
+            raw = _read(os.path.join(proc_root, pid, "cmdline")) or ""
+            cmdline = raw.replace("\0", " ")
+        samples[int(pid)] = {
+            "name": name,
+            "ppid": ppid,
+            "cmdline": cmdline,
+            "ticks": ticks,
+            "rss_bytes": rss,
+        }
+    for proc in samples.values():
+        proc["role"] = _process_role(proc, samples)
     return samples
+
+
+def _process_role(proc: Dict, samples: Dict[int, Dict]) -> Optional[str]:
+    """What an ffmpeg process is for, so live-view streams aren't counted
+    as timelapse encodes."""
+    if proc["name"] != "ffmpeg":
+        return None
+    parent = samples.get(proc["ppid"])
+    if parent and parent["name"] == "go2rtc":
+        return "live view"
+    cmdline = proc["cmdline"]
+    if "-pattern_type" in cmdline or " concat " in f" {cmdline} ":
+        return "timelapse encode"
+    if "rtsp://" in cmdline or "rtsps://" in cmdline:
+        return "RTSP capture"
+    return None
 
 
 def own_cgroup_dir(cgroup_root: str = CGROUP_ROOT, proc_root: str = PROC_ROOT) -> str:
@@ -205,6 +234,7 @@ class SystemSampler:
                 {
                     "pid": pid,
                     "name": proc["name"],
+                    "role": proc.get("role"),
                     "cpu_percent": round(
                         max(0.0, delta / _CLOCK_TICKS / elapsed * 100), 1
                     ),
@@ -227,7 +257,10 @@ class SystemSampler:
                 "load_average": read_load_average(self.proc_root),
             },
             "processes": processes[:TOP_PROCESS_COUNT],
-            "encoders_running": sum(1 for p in processes if p["name"] == "ffmpeg"),
+            "encoders_running": sum(
+                1 for p in processes if p["role"] == "timelapse encode"
+            ),
+            "live_view_streams": sum(1 for p in processes if p["role"] == "live view"),
         }
 
 

@@ -75,6 +75,38 @@ class SamplerTest(unittest.TestCase):
         self.assertEqual(stats["cpu"]["percent"], 150.0)
 
 
+class ProcessRoleTest(unittest.TestCase):
+    def _proc(self, proc_root, pid, ppid, name, cmdline=""):
+        # comm, then state, ppid, ... utime(14) stime(15) ... rss(24)
+        fields = ["S", str(ppid)] + ["0"] * 9 + ["50", "50"] + ["0"] * 8 + ["10"]
+        _write(proc_root, f"{pid}/stat", f"{pid} ({name}) " + " ".join(fields))
+        _write(proc_root, f"{pid}/cgroup", "0::/\n")
+        _write(proc_root, f"{pid}/cmdline", cmdline.replace(" ", "\0"))
+
+    def test_live_view_ffmpeg_is_not_an_encode(self):
+        with tempfile.TemporaryDirectory() as proc, tempfile.TemporaryDirectory() as cg:
+            _write(proc, "self/cgroup", "0::/\n")
+            self._proc(proc, 20, 1, "go2rtc")
+            self._proc(proc, 21, 1, "fenetre")
+            self._proc(proc, 40, 20, "ffmpeg", "ffmpeg -i rtsp://cam/stream -c copy")
+            self._proc(
+                proc,
+                50,
+                21,
+                "ffmpeg",
+                "ffmpeg -framerate 30 -pattern_type glob -i /x/*.jpg out.mp4",
+            )
+            self._proc(proc, 60, 21, "ffmpeg", "ffmpeg -rtsp_transport tcp -i rtsp://c")
+            stats = SystemSampler(cgroup_root=cg, proc_root=proc).sample()
+        roles = {p["pid"]: p["role"] for p in stats["processes"]}
+        self.assertEqual(roles[40], "live view")
+        self.assertEqual(roles[50], "timelapse encode")
+        self.assertEqual(roles[60], "RTSP capture")
+        self.assertIsNone(roles[21])
+        self.assertEqual(stats["encoders_running"], 1)
+        self.assertEqual(stats["live_view_streams"], 1)
+
+
 class SystemStatsEndpointTest(unittest.TestCase):
     def setUp(self):
         flask_app.config["FENETRE_ADMIN_AUTH_ENABLED"] = False

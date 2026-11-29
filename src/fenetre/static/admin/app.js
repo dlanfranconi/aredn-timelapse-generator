@@ -742,6 +742,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         <li><span>Cameras capturing</span><strong>${runtime.cameras_capturing} / ${runtime.cameras_configured}</strong></li>
                         <li><span>Image jobs</span><strong>${runtime.image_jobs_active} / ${runtime.image_jobs_limit}</strong></li>
                         <li><span>Timelapse encodes running</span><strong>${data.encoders_running ?? 0}</strong></li>
+                        <li><span>Live-view streams</span><strong>${data.live_view_streams ?? 0}</strong></li>
                         <li><span>Timelapse queue</span><strong>${queue === null || queue === undefined ? 'n/a' : queue}</strong></li>
                         <li><span>Uptime</span><strong>${escapeHtml(formatUptime(runtime.uptime_s))}</strong></li>
                     </ul>
@@ -750,7 +751,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const processes = Array.isArray(data.processes) ? data.processes : [];
         const processRows = processes.map(proc => `
-            <tr><td>${escapeHtml(proc.name)}</td><td>${proc.pid}</td><td>${proc.cpu_percent.toFixed(1)}%</td><td>${formatBytes(proc.rss_bytes)}</td></tr>`).join('');
+            <tr><td>${escapeHtml(proc.name)}${proc.role ? ` <small>(${escapeHtml(proc.role)})</small>` : ''}</td><td>${proc.pid}</td><td>${proc.cpu_percent.toFixed(1)}%</td><td>${formatBytes(proc.rss_bytes)}</td></tr>`).join('');
         const processTable = processRows ? `
             <details class="system-processes">
                 <summary>Top processes</summary>
