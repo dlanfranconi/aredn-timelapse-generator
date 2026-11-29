@@ -421,7 +421,7 @@ document.addEventListener('DOMContentLoaded', () => {
     manageUsersBtn.addEventListener('click', openUserManager);
     closeUserModalBtn.addEventListener('click', () => hideModal(userModal));
     closePasswordModalBtn.addEventListener('click', () => hideModal(passwordModal));
-    refreshStorageBtn.addEventListener('click', loadStorageSummary);
+    refreshStorageBtn.addEventListener('click', () => loadStorageSummary(true));
     previewMediaDirBtn.addEventListener('click', () => submitMediaLocation(true));
     relocateMediaDirBtn.addEventListener('click', () => submitMediaLocation(false));
     previewLaunchWorkflowBtn.addEventListener('click', previewLaunchWorkflow);
@@ -789,6 +789,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function startSystemPolling() {
         if (systemPollTimer || document.hidden) return;
+        if (systemSummary.closest('section')?.classList.contains('section-collapsed')) return;
         pollSystemStats();
         systemPollTimer = setInterval(pollSystemStats, SYSTEM_POLL_MS);
     }
@@ -805,19 +806,121 @@ document.addEventListener('DOMContentLoaded', () => {
             startSystemPolling();
         }
     });
+    // Collapsible admin panels; which ones are collapsed is remembered per
+    // browser.
+    const COLLAPSED_KEY = 'fenetre-admin-collapsed-sections';
+    function readCollapsed() {
+        try {
+            return new Set(JSON.parse(localStorage.getItem(COLLAPSED_KEY) || '[]'));
+        } catch (error) {
+            return new Set();
+        }
+    }
+    function writeCollapsed(set) {
+        try {
+            localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...set]));
+        } catch (error) {
+            // Storage blocked (private window): collapsing still works for this visit.
+        }
+    }
+    function setSectionCollapsed(section, collapsed) {
+        section.classList.toggle('section-collapsed', collapsed);
+        const toggle = section.querySelector('.section-collapse-toggle');
+        if (toggle) {
+            toggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+        }
+        if (section.dataset.collapsible === 'system') {
+            if (collapsed) {
+                stopSystemPolling();
+            } else {
+                startSystemPolling();
+            }
+        }
+    }
+    (function initCollapsibleSections() {
+        const collapsed = readCollapsed();
+        document.querySelectorAll('section[data-collapsible]').forEach(section => {
+            const heading = section.querySelector('.section-header h2, h2');
+            if (!heading) return;
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'section-collapse-toggle';
+            button.setAttribute('aria-expanded', 'true');
+            button.title = 'Show or hide this panel';
+            button.innerHTML = '<span class="section-chevron" aria-hidden="true"></span>';
+            const label = document.createElement('span');
+            label.textContent = heading.textContent;
+            button.appendChild(label);
+            heading.textContent = '';
+            heading.appendChild(button);
+            button.addEventListener('click', () => {
+                const nowCollapsed = !section.classList.contains('section-collapsed');
+                setSectionCollapsed(section, nowCollapsed);
+                const set = readCollapsed();
+                if (nowCollapsed) {
+                    set.add(section.dataset.collapsible);
+                } else {
+                    set.delete(section.dataset.collapsible);
+                }
+                writeCollapsed(set);
+            });
+            if (collapsed.has(section.dataset.collapsible)) {
+                setSectionCollapsed(section, true);
+            }
+        });
+    })();
+
     startSystemPolling();
 
-    async function loadStorageSummary() {
-        storageSummary.textContent = 'Loading storage usage...';
+    // The server counts storage in the background (it can take a minute on
+    // large archives) and serves the last result meanwhile; poll until the
+    // count in progress finishes.
+    let storagePollTimer = null;
+
+    async function loadStorageSummary(force = false) {
+        clearTimeout(storagePollTimer);
+        storagePollTimer = null;
+        if (force === true || !storageSummary.dataset.loaded) {
+            storageNote('Calculating storage usage...');
+        }
         try {
-            const response = await fetch('/api/storage/summary');
+            const response = await fetch(`/api/storage/summary${force === true ? '?refresh=1' : ''}`, { cache: 'no-store' });
             const data = await response.json();
-            if (!response.ok) {
+            if (!response.ok && response.status !== 202) {
                 throw new Error(data.error || `HTTP error! status: ${response.status}`);
             }
-            renderStorageSummary(data);
+            if (data.computing) {
+                storageNote('Calculating storage usage... large photo archives can take a minute.');
+            } else {
+                renderStorageSummary(data);
+                storageSummary.dataset.loaded = '1';
+                const asOf = data.computed_at ? new Date(data.computed_at).toLocaleTimeString() : '';
+                const note = document.createElement('small');
+                note.className = 'storage-as-of';
+                note.textContent = data.refreshing
+                    ? `Showing the count from ${asOf}; recounting now...`
+                    : (asOf ? `Counted at ${asOf}` : '');
+                storageSummary.appendChild(note);
+            }
+            if (data.computing || data.refreshing) {
+                storagePollTimer = setTimeout(() => loadStorageSummary(false), 3000);
+            }
         } catch (error) {
             storageSummary.textContent = `Storage summary unavailable: ${error.message}`;
+        }
+    }
+
+    function storageNote(text) {
+        if (storageSummary.dataset.loaded) {
+            let note = storageSummary.querySelector('.storage-as-of');
+            if (!note) {
+                note = document.createElement('small');
+                note.className = 'storage-as-of';
+                storageSummary.appendChild(note);
+            }
+            note.textContent = text;
+        } else {
+            storageSummary.textContent = text;
         }
     }
 
@@ -904,7 +1007,7 @@ document.addEventListener('DOMContentLoaded', () => {
             }
             renderMediaLocationResult(data, dryRun);
             if (!dryRun && response.ok) {
-                await loadStorageSummary();
+                await loadStorageSummary(true);
             }
         } catch (error) {
             mediaLocationStatus.classList.add('error');

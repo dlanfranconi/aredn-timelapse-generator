@@ -1549,3 +1549,51 @@ h1 {
 .system-processes th:nth-child(n+2) {
     text-align: right;
 }
+
+.storage-as-of {
+    color: #666;
+}
+
+/* Collapsible panels */
+.quick-settings h2 .section-collapse-toggle,
+.quick-settings .section-collapse-toggle {
+    all: unset;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font: inherit;
+    color: inherit;
+}
+
+.section-collapse-toggle:focus-visible {
+    outline: 2px solid #007bff;
+    outline-offset: 2px;
+    border-radius: 3px;
+}
+
+.section-chevron {
+    display: inline-block;
+    width: 0;
+    height: 0;
+    border-left: 6px solid transparent;
+    border-right: 6px solid transparent;
+    border-top: 8px solid #555;
+    transition: transform 0.15s;
+}
+
+.section-collapsed .section-chevron {
+    transform: rotate(-90deg);
+}
+
+section.section-collapsed > :not(.section-header):not(h2) {
+    display: none !important;
+}
+
+section.section-collapsed > .section-header > :not(h2) {
+    display: none !important;
+}
+
+section.section-collapsed > .section-header {
+    margin-bottom: 0;
+}

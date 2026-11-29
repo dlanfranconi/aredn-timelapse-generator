@@ -6,6 +6,16 @@ All notable changes to aredn-timelapse-server are documented in this file.
 
 ### Fixed
 
+- Launch automation silently stopped working when its state file was left
+  empty (e.g. the process was killed mid-save): every run failed to parse
+  it, so no launch was scheduled or recorded and Past Launches stayed
+  empty. An unreadable state file is now set aside with a warning, and
+  the file is written atomically.
+- The admin Storage panel took 30+ s on large archives (it walked every
+  file twice). It now walks once in the background, caches the result for
+  10 minutes, shows the last count immediately, and Refresh recounts.
+- The timelapse player loaded hls.js `@latest` from a CDN on every view;
+  it's now pinned and only loaded for HLS playlists that need it.
 - The Previous Timelapses dropdown was slow to appear. Every open page
   asked for all cameras' archive lists on load and again every minute, and
   each request listed whole day folders (thousands of JPEGs) on disk. The
@@ -31,6 +41,14 @@ All notable changes to aredn-timelapse-server are documented in this file.
 
 ### Added
 
+- Launch recordings (`local_rtsp`) now include the camera's audio,
+  converted to AAC; `record.audio: false` turns it off.
+- Timelapses and launch recordings open in the player page, which has a
+  Back button (to the camera list or launch dashboard you came from) and
+  a Download link, instead of a bare video URL with no way back.
+- The admin page's System, Storage, Cameras and Launch Automation panels
+  can be collapsed from their headings; the choice is remembered in the
+  browser, and the System panel stops polling while collapsed.
 - System panel at the top of the admin page, refreshed every 5 s while
   the tab is visible: container CPU and memory (against the Docker limit,
   with 5-minute trend lines and out-of-memory kill count), host free RAM

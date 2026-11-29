@@ -907,11 +907,7 @@ function applyTimelapseLink(link, timelapse, title) {
         return;
     }
 
-    if (timelapse.format === 'm3u8') {
-        link.href = buildTimelapsePlayerUrl(timelapse.url, title);
-    } else {
-        link.href = timelapse.url;
-    }
+    link.href = buildTimelapsePlayerUrl(timelapse.url, title);
     link.style.display = 'inline-block';
 }
 
@@ -925,14 +921,12 @@ function configureTodayTimelapseLink(link, camera, dateString, cameraData) {
     const cacheBuster = Math.floor(minutesElapsed / 20);
     const url = `${photoDir}/${dateString}/${dateString}.${frequentTimelapseExtension}?v=${cacheBuster}`;
 
-    if (frequentTimelapseExtension === 'm3u8') {
-        link.href = buildTimelapsePlayerUrl(
-            url,
-            `${displayName} ${dateString} Frequent Timelapse`
-        );
-    } else {
-        link.href = url;
-    }
+    // Always open in the player page, which has a Back button; a bare video
+    // URL leaves viewers with only the browser's own back button.
+    const title = frequentTimelapseExtension === 'm3u8'
+        ? `${displayName} ${dateString} Frequent Timelapse`
+        : `${displayName} ${dateString} Timelapse (so far today)`;
+    link.href = buildTimelapsePlayerUrl(url, title);
     link.style.display = 'inline-block';
 }
 
@@ -1757,10 +1751,7 @@ function updateCamera(camera, cameraData) {
             return;
         }
         const title = `${displayName} ${selectedOption.dataset.date} Timelapse`;
-        const destination = selectedOption.dataset.format === 'm3u8'
-            ? buildTimelapsePlayerUrl(selectedOption.value, title)
-            : selectedOption.value;
-        window.location.assign(destination);
+        window.location.assign(buildTimelapsePlayerUrl(selectedOption.value, title));
     };
 
     if (!timelapseEnabled) {

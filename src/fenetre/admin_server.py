@@ -7,6 +7,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import threading
 import time
@@ -664,12 +665,12 @@ def _write_yaml_for_bind_mount(config_file_path: str, config_data: dict) -> str 
 
 
 def _config_write_metadata(config_file_path: str, backup_path: str | None) -> dict:
-    stat = os.stat(config_file_path)
+    file_stat = os.stat(config_file_path)
     return {
         "config_path": config_file_path,
         "backup": os.path.basename(backup_path) if backup_path else None,
-        "size_bytes": stat.st_size,
-        "mtime": datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat(),
+        "size_bytes": file_stat.st_size,
+        "mtime": datetime.fromtimestamp(file_stat.st_mtime, timezone.utc).isoformat(),
     }
 
 
@@ -1691,20 +1692,6 @@ def _work_dir_from_config(config: dict) -> str | None:
     return (config.get("global") or {}).get("work_dir")
 
 
-def _dir_size(path: str) -> int:
-    total = 0
-    if not path or not os.path.exists(path):
-        return 0
-    # followlinks=True so a relocated media_dir (photos/launches symlinked out of
-    # work_dir, see media_storage.py) is still counted in storage totals.
-    for dirpath, _, filenames in os.walk(path, followlinks=True):
-        for filename in filenames:
-            full_path = os.path.join(dirpath, filename)
-            if not os.path.islink(full_path):
-                total += os.path.getsize(full_path)
-    return total
-
-
 def _camera_media_dirs(photos_dir: str | None, camera_name: str) -> list[str]:
     if not photos_dir:
         return []
@@ -1811,51 +1798,189 @@ def system_stats_api():
     return response
 
 
+# Walking every photo on a large archive (100k+ files on a spinning disk)
+# takes tens of seconds, so the summary is computed in a background thread,
+# cached, and served from the cache while a refresh runs.
+STORAGE_SUMMARY_MAX_AGE_S = 600
+# Small installs finish within this; larger ones get a "computing" reply.
+STORAGE_SUMMARY_INITIAL_WAIT_S = 2.0
+_storage_summary_lock = threading.Lock()
+_storage_summary_state: dict = {
+    "key": None,
+    "result": None,
+    "computed_at": None,
+    "error": None,
+    "thread": None,
+}
+
+
+def _storage_summary_key(config: dict) -> str:
+    global_config = config.get("global") or {}
+    cameras = config.get("cameras") or {}
+    return json.dumps(
+        {
+            "work_dir": _work_dir_from_config(config),
+            "storage": global_config.get("storage_management") or {},
+            "cameras": {
+                str(name): (cfg or {}).get("work_dir_max_size_GB")
+                for name, cfg in cameras.items()
+            },
+        },
+        sort_keys=True,
+        default=str,
+    )
+
+
+def _compute_storage_summary(config: dict) -> dict:
+    work_dir = _work_dir_from_config(config)
+    storage_config = (config.get("global") or {}).get("storage_management", {}) or {}
+    photos_dir = os.path.join(work_dir, "photos") if work_dir else None
+    global_limit_gb = storage_config.get("work_dir_max_size_GB")
+    camera_configs = config.get("cameras") or {}
+
+    owner_of_dir = {}
+    media_dirs_by_camera = {}
+    for name in camera_configs:
+        media_dirs = _camera_media_dirs(photos_dir, str(name))
+        media_dirs_by_camera[name] = media_dirs
+        for media_dir in media_dirs:
+            owner_of_dir.setdefault(os.path.normpath(media_dir), name)
+
+    # One walk for both the total and the per-camera sizes. followlinks=True
+    # so a relocated media_dir (photos/launches symlinked out of work_dir,
+    # see media_storage.py) is still counted.
+    camera_bytes = {name: 0 for name in camera_configs}
+    total_bytes = 0
+    walked_owner = {}
+    if work_dir and os.path.exists(work_dir):
+        for dirpath, _, filenames in os.walk(work_dir, followlinks=True):
+            dirpath = os.path.normpath(dirpath)
+            owner = owner_of_dir.get(dirpath)
+            if owner is None:
+                owner = walked_owner.get(os.path.dirname(dirpath))
+            walked_owner[dirpath] = owner
+            dir_bytes = 0
+            for filename in filenames:
+                try:
+                    file_stat = os.lstat(os.path.join(dirpath, filename))
+                except OSError:
+                    continue
+                if not stat.S_ISLNK(file_stat.st_mode):
+                    dir_bytes += file_stat.st_size
+            total_bytes += dir_bytes
+            if owner is not None:
+                camera_bytes[owner] += dir_bytes
+
+    cameras = []
+    for name, camera_cfg in camera_configs.items():
+        camera_cfg = camera_cfg or {}
+        size_bytes = camera_bytes.get(name, 0)
+        limit_gb = camera_cfg.get(
+            "work_dir_max_size_GB", storage_config.get("camera_max_size_GB")
+        )
+        cameras.append(
+            {
+                "name": name,
+                "bytes": size_bytes,
+                "display": _format_bytes(size_bytes),
+                "limit_GB": limit_gb,
+                "effective_limit_GB": _effective_camera_storage_limit_gb(
+                    limit_gb, global_limit_gb
+                ),
+                "media_dirs": media_dirs_by_camera.get(name, []),
+            }
+        )
+    cameras.sort(key=lambda item: str(item["name"]).casefold())
+    return {
+        "work_dir": work_dir,
+        "bytes": total_bytes,
+        "display": _format_bytes(total_bytes),
+        "limit_GB": global_limit_gb,
+        "enabled": bool(storage_config.get("enabled", False)),
+        "dry_run": bool(storage_config.get("dry_run", True)),
+        "cameras": cameras,
+    }
+
+
+def _refresh_storage_summary(config: dict, key: str) -> None:
+    try:
+        result = _compute_storage_summary(config)
+        error = None
+    except Exception as e:
+        logger.exception("Storage summary failed")
+        result, error = None, str(e)
+    with _storage_summary_lock:
+        state = _storage_summary_state
+        if state["key"] == key:
+            if result is not None:
+                state["result"] = result
+                state["computed_at"] = time.time()
+            state["error"] = error
+        state["thread"] = None
+
+
+def _start_storage_refresh(config: dict, key: str) -> threading.Thread:
+    """Start a refresh unless one is running. Caller holds the lock."""
+    state = _storage_summary_state
+    thread = state["thread"]
+    if thread is not None and thread.is_alive():
+        return thread
+    thread = threading.Thread(
+        target=_refresh_storage_summary,
+        args=(config, key),
+        name="storage-summary",
+        daemon=True,
+    )
+    state["thread"] = thread
+    thread.start()
+    return thread
+
+
 @app.route("/api/storage/summary", methods=["GET"])
 def storage_summary():
     try:
         _, config = _load_effective_config_with_raw()
-        work_dir = _work_dir_from_config(config)
-        storage_config = (config.get("global") or {}).get(
-            "storage_management", {}
-        ) or {}
-        photos_dir = os.path.join(work_dir, "photos") if work_dir else None
-        total_bytes = _dir_size(work_dir) if work_dir else 0
-        global_limit_gb = storage_config.get("work_dir_max_size_GB")
+        key = _storage_summary_key(config)
+        force = request.args.get("refresh") in {"1", "true", "yes"}
+        with _storage_summary_lock:
+            state = _storage_summary_state
+            if state["key"] != key:
+                state.update(key=key, result=None, computed_at=None, error=None)
+            age = (
+                time.time() - state["computed_at"]
+                if state["computed_at"] is not None
+                else None
+            )
+            if force or age is None or age > STORAGE_SUMMARY_MAX_AGE_S:
+                thread = _start_storage_refresh(config, key)
+            else:
+                thread = None
 
-        cameras = []
-        for name, camera_cfg in (config.get("cameras") or {}).items():
-            media_dirs = _camera_media_dirs(photos_dir, str(name))
-            size_bytes = sum(_dir_size(camera_dir) for camera_dir in media_dirs)
-            limit_gb = camera_cfg.get(
-                "work_dir_max_size_GB", storage_config.get("camera_max_size_GB")
-            )
-            effective_limit_gb = _effective_camera_storage_limit_gb(
-                limit_gb, global_limit_gb
-            )
-            cameras.append(
-                {
-                    "name": name,
-                    "bytes": size_bytes,
-                    "display": _format_bytes(size_bytes),
-                    "limit_GB": limit_gb,
-                    "effective_limit_GB": effective_limit_gb,
-                    "media_dirs": media_dirs,
-                }
-            )
-        cameras.sort(key=lambda item: str(item["name"]).casefold())
+        # Small installs finish quickly; don't make them poll.
+        if thread is not None and state["result"] is None:
+            thread.join(timeout=STORAGE_SUMMARY_INITIAL_WAIT_S)
 
-        return jsonify(
-            {
-                "work_dir": work_dir,
-                "bytes": total_bytes,
-                "display": _format_bytes(total_bytes),
-                "limit_GB": global_limit_gb,
-                "enabled": bool(storage_config.get("enabled", False)),
-                "dry_run": bool(storage_config.get("dry_run", True)),
-                "cameras": cameras,
-            }
-        )
+        with _storage_summary_lock:
+            state = _storage_summary_state
+            running = state["thread"] is not None and state["thread"].is_alive()
+            if state["result"] is None:
+                if state["error"] and not running:
+                    return (
+                        jsonify(
+                            {
+                                "error": "Failed to calculate storage summary: "
+                                + state["error"]
+                            }
+                        ),
+                        500,
+                    )
+                return jsonify({"computing": True}), 202
+            payload = dict(state["result"])
+            payload["computed_at"] = datetime.fromtimestamp(
+                state["computed_at"], timezone.utc
+            ).isoformat()
+            payload["refreshing"] = running
+            return jsonify(payload)
     except Exception as e:
         return jsonify({"error": f"Failed to calculate storage summary: {str(e)}"}), 500
 

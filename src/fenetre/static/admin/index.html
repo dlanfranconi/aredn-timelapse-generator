@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Fenetre Configuration</title>
-    <link rel="stylesheet" href="/static/admin/style.css?v=20261129-system-roles">
+    <link rel="stylesheet" href="/static/admin/style.css?v=20261129-collapsible">
 </head>
 <body>
     <div class="container">
@@ -40,7 +40,7 @@
             <button id="saveSiteNameBtn" type="button" disabled>Save site settings</button>
         </section>
 
-        <section class="quick-settings system-monitor" aria-live="off">
+        <section class="quick-settings system-monitor" aria-live="off" data-collapsible="system">
             <div class="section-header">
                 <h2>System</h2>
                 <span id="systemUpdated" class="system-updated"></span>
@@ -48,7 +48,7 @@
             <div id="systemSummary" class="system-summary">Loading system stats...</div>
         </section>
 
-        <section class="quick-settings storage-summary">
+        <section class="quick-settings storage-summary" data-collapsible="storage">
             <div class="section-header">
                 <h2>Storage</h2>
                 <button id="refreshStorageBtn" type="button">Refresh</button>
@@ -74,7 +74,7 @@
             </div>
         </section>
 
-        <section class="quick-settings camera-editor">
+        <section class="quick-settings camera-editor" data-collapsible="cameras">
             <div class="section-header">
                 <h2>Cameras</h2>
                 <div class="section-actions">
@@ -94,7 +94,7 @@
             </div>
         </section>
 
-        <section class="quick-settings launch-settings">
+        <section class="quick-settings launch-settings" data-collapsible="launch">
             <div class="section-header">
                 <h2>Launch Automation</h2>
                 <div class="section-actions">
@@ -515,6 +515,6 @@
         <footer id="appFooter" class="app-footer"></footer>
     </div>
 
-    <script src="/static/admin/app.js?v=20261129-system-roles"></script>
+    <script src="/static/admin/app.js?v=20261129-collapsible"></script>
 </body>
 </html>

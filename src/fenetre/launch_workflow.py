@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import re
 import shlex
@@ -13,6 +14,8 @@ import requests
 
 from fenetre.image_profiles import apply_image_profile
 from fenetre.ptz import goto_preset, set_tour_state
+
+logger = logging.getLogger(__name__)
 
 
 class LaunchWorkflowError(RuntimeError):
@@ -734,8 +737,29 @@ def load_launch_state(config: Dict[str, Any]) -> Dict[str, Any]:
     path = _state_path(config)
     if not path or not os.path.exists(path):
         return {"actions": {}}
-    with open(path, "r") as state_file:
-        state = json.load(state_file)
+    try:
+        with open(path, "r") as state_file:
+            state = json.load(state_file)
+    except (OSError, ValueError) as exc:
+        # An empty or half-written file (e.g. the process was killed while
+        # saving) must not stop every future launch from being handled.
+        # Keep the bad file for inspection and start from a clean state.
+        aside = f"{path}.corrupt-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}"
+        try:
+            if os.path.getsize(path) > 0:
+                os.replace(path, aside)
+            else:
+                os.remove(path)
+                aside = None
+        except OSError:
+            aside = None
+        logger.warning(
+            "Launch state file %s was unreadable (%s); starting with empty " "state%s.",
+            path,
+            exc,
+            f", old file kept as {aside}" if aside else "",
+        )
+        return {"actions": {}}
     if not isinstance(state, dict):
         return {"actions": {}}
     state.setdefault("actions", {})
@@ -749,8 +773,18 @@ def save_launch_state(config: Dict[str, Any], state: Dict[str, Any]) -> None:
     directory = os.path.dirname(path)
     if directory:
         os.makedirs(directory, exist_ok=True)
-    with open(path, "w") as state_file:
-        json.dump(state, state_file, indent=2, sort_keys=True)
+    # Write to a temp file and rename over the old one, so a crash mid-save
+    # leaves the previous state instead of an empty file.
+    tmp_path = f"{path}.tmp-{os.getpid()}"
+    try:
+        with open(tmp_path, "w") as state_file:
+            json.dump(state, state_file, indent=2, sort_keys=True)
+            state_file.flush()
+            os.fsync(state_file.fileno())
+        os.replace(tmp_path, path)
+    finally:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
 
 
 def _execute_hook(
@@ -1561,10 +1595,24 @@ def _local_rtsp_ffmpeg_command(
         source_url,
         "-map",
         "0:v:0",
-        "-an",
-        "-t",
-        str(max(1, int(duration_s or 1))),
     ]
+    if _bool_config(record.get("audio"), True):
+        # Keep the camera's audio when it sends any ("?" = optional, so
+        # cameras without audio still record). Convert to AAC so G.711/PCM
+        # camera audio fits in an MP4; it's cheap next to the copied video.
+        command.extend(
+            [
+                "-map",
+                "0:a:0?",
+                "-c:a",
+                str(record.get("audio_codec") or "aac"),
+                "-b:a",
+                str(record.get("audio_bitrate") or "96k"),
+            ]
+        )
+    else:
+        command.append("-an")
+    command.extend(["-t", str(max(1, int(duration_s or 1)))])
     if video_codec == "copy":
         command.extend(["-c:v", "copy"])
     else:

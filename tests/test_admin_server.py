@@ -9,11 +9,14 @@ import sys
 import glob
 import shutil
 import tempfile
+import threading
 import unittest
 from unittest.mock import MagicMock, patch
 
 import requests
 import yaml
+
+import fenetre.admin_server as admin_server
 
 from fenetre.auth import (
     authenticate_config_user,
@@ -1654,6 +1657,72 @@ class ConfigServerTestCase(unittest.TestCase):
         self.assertEqual(response.json["limit_GB"], 50)
         self.assertEqual(response.json["cameras"][0]["name"], "cam1")
         self.assertEqual(response.json["cameras"][0]["limit_GB"], 5)
+
+    def _join_storage_thread(self):
+        thread = admin_server._storage_summary_state["thread"]
+        if thread is not None:
+            thread.join(5)
+
+    def test_storage_summary_one_walk_counts_cameras_and_symlinked_media(self):
+        work_dir = tempfile.mkdtemp()
+        media_dir = tempfile.mkdtemp()
+        # Relocated media: work_dir/photos -> media_dir/photos.
+        os.makedirs(os.path.join(media_dir, "photos", "cam1", "2026-11-01"))
+        os.makedirs(os.path.join(media_dir, "photos", "cam2"))
+        os.symlink(os.path.join(media_dir, "photos"), os.path.join(work_dir, "photos"))
+        for path, size in [
+            ("photos/cam1/2026-11-01/a.jpg", 1000),
+            ("photos/cam1/2026-11-01/2026-11-01.mp4", 500),
+            ("photos/cam2/b.jpg", 300),
+        ]:
+            with open(os.path.join(media_dir, path), "wb") as f:
+                f.write(b"x" * size)
+        with open(os.path.join(work_dir, "cameras.json"), "wb") as f:
+            f.write(b"x" * 40)
+        self.test_config_data["global"] = {"work_dir": work_dir}
+        self.test_config_data["cameras"] = {
+            "cam1": {"url": "http://a"},
+            "cam2": {"url": "http://b"},
+        }
+        with open(self.temp_config_file.name, "w") as f:
+            yaml.safe_dump(self.test_config_data, f)
+
+        response = self.app.get("/api/storage/summary")
+        self.assertEqual(response.status_code, 200)
+        sizes = {c["name"]: c["bytes"] for c in response.json["cameras"]}
+        self.assertEqual(sizes, {"cam1": 1500, "cam2": 300})
+        self.assertEqual(response.json["bytes"], 1840)
+        self.assertIn("computed_at", response.json)
+
+        # Served from cache until a refresh is requested.
+        with open(os.path.join(media_dir, "photos/cam2/c.jpg"), "wb") as f:
+            f.write(b"x" * 200)
+        self.assertEqual(self.app.get("/api/storage/summary").json["bytes"], 1840)
+        self.app.get("/api/storage/summary?refresh=1")
+        self._join_storage_thread()
+        self.assertEqual(self.app.get("/api/storage/summary").json["bytes"], 2040)
+
+    def test_storage_summary_reports_computing_while_slow(self):
+        work_dir = tempfile.mkdtemp()
+        self.test_config_data["global"] = {"work_dir": work_dir}
+        with open(self.temp_config_file.name, "w") as f:
+            yaml.safe_dump(self.test_config_data, f)
+        release = threading.Event()
+        real_compute = admin_server._compute_storage_summary
+
+        def slow_compute(config):
+            release.wait(10)
+            return real_compute(config)
+
+        with patch.object(
+            admin_server, "_compute_storage_summary", side_effect=slow_compute
+        ), patch.object(admin_server, "STORAGE_SUMMARY_INITIAL_WAIT_S", 0):
+            response = self.app.get("/api/storage/summary")
+        self.assertEqual(response.status_code, 202)
+        self.assertTrue(response.json["computing"])
+        release.set()
+        self._join_storage_thread()
+        self.assertEqual(self.app.get("/api/storage/summary").status_code, 200)
 
     def test_storage_summary_includes_new_and_case_changed_camera_dirs(self):
         work_dir = tempfile.mkdtemp()

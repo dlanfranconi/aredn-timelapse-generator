@@ -26,10 +26,46 @@
             box-sizing: border-box;
         }
 
-        .title {
+        .player-bar {
+            display: flex;
+            align-items: center;
+            gap: 12px;
             margin: 0 0 12px 0;
+            flex-wrap: wrap;
+        }
+
+        .title {
+            margin: 0;
             font-size: 20px;
             font-weight: 600;
+            flex: 1 1 auto;
+            min-width: 0;
+            overflow-wrap: anywhere;
+        }
+
+        .player-button {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 8px 14px;
+            border: 1px solid #555;
+            border-radius: 6px;
+            background: #222;
+            color: #fff;
+            font: inherit;
+            font-size: 15px;
+            text-decoration: none;
+            cursor: pointer;
+        }
+
+        .player-button:hover,
+        .player-button:focus-visible {
+            background: #333;
+            border-color: #888;
+        }
+
+        .player-button[hidden] {
+            display: none;
         }
 
         video {
@@ -51,12 +87,15 @@
 </head>
 <body>
     <div class="player-shell">
-        <h1 class="title" id="title">Timelapse</h1>
+        <div class="player-bar">
+            <a class="player-button" id="back" href="/">&larr; Back</a>
+            <h1 class="title" id="title">Timelapse</h1>
+            <a class="player-button" id="download" href="#" download hidden>Download</a>
+        </div>
         <video id="video" controls autoplay playsinline muted></video>
         <div class="status" id="status">Loading player…</div>
     </div>
 
-    <script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
     <script>
         const params = new URLSearchParams(window.location.search);
         const src = params.get('src');
@@ -67,6 +106,47 @@
         let didSeekToStart = false;
 
         titleElement.textContent = title;
+        document.title = title;
+
+        // Back: return to the page this was opened from (keeps its scroll
+        // position and open cards); open directly, go to the camera list.
+        const backButton = document.getElementById('back');
+        let cameFromThisSite = false;
+        try {
+            cameFromThisSite = Boolean(document.referrer)
+                && new URL(document.referrer).origin === window.location.origin;
+        } catch (error) {
+            cameFromThisSite = false;
+        }
+        if (cameFromThisSite && new URL(document.referrer).pathname.endsWith('launches.html')) {
+            backButton.innerHTML = '&larr; Launches';
+        } else {
+            backButton.innerHTML = '&larr; Cameras';
+        }
+        backButton.addEventListener('click', event => {
+            if (cameFromThisSite && window.history.length > 1) {
+                event.preventDefault();
+                window.history.back();
+            }
+        });
+
+        const HLS_JS_URL = 'https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js';
+        function loadHlsJs() {
+            if (window.Hls) {
+                return Promise.resolve();
+            }
+            return new Promise((resolve, reject) => {
+                const script = document.createElement('script');
+                script.src = HLS_JS_URL;
+                script.onload = () => resolve();
+                script.onerror = () => reject(new Error('could not load the HLS player library'));
+                document.head.appendChild(script);
+            });
+        }
+
+        function isPlaylist(url) {
+            return /\.m3u8$/i.test(url.pathname);
+        }
 
         function setStatus(message, isError = false) {
             statusElement.textContent = message;
@@ -145,6 +225,25 @@
                 setStatus('Missing video source.', true);
                 return;
             }
+            const sourceUrl = new URL(src, window.location.href);
+            if (sourceUrl.origin !== window.location.origin) {
+                setStatus('Only videos from this site can be played here.', true);
+                return;
+            }
+
+            if (!isPlaylist(sourceUrl)) {
+                // A finished video file (daily timelapse, launch recording).
+                const download = document.getElementById('download');
+                download.href = sourceUrl.href;
+                download.hidden = false;
+                videoElement.src = sourceUrl.href;
+                videoElement.addEventListener('canplay', () => setStatus(''), { once: true });
+                videoElement.addEventListener('error', () => {
+                    setStatus('This video could not be played. Try Download instead.', true);
+                }, { once: true });
+                setStatus('Loading…');
+                return;
+            }
 
             // Browsers with native HLS support (Safari, and any WebKit-based
             // browser on iOS, including Firefox) play the original HTTPS
@@ -169,6 +268,12 @@
                 return;
             }
 
+            try {
+                await loadHlsJs();
+            } catch (error) {
+                setStatus(`Playback error: ${error.message}`, true);
+                return;
+            }
             if (window.Hls && window.Hls.isSupported()) {
                 const hls = new window.Hls({
                     startPosition: 0,

@@ -739,6 +739,8 @@ The admin Launch Automation panel includes a Reolink test utility on each Reolin
 
 For Sunba PTZ cameras and other cameras without a verified recording API, choose `Recording API: Local HD RTSP recording` in the Launch Automation admin panel, or set `record.vendor: local_rtsp`. Fenetre starts `ffmpeg` on the server at the pre-launch time and writes the camera's high-definition `rtsp_url` directly under the normal launch recording folder. It does not use `ptz_rtsp_url` unless you explicitly set `record.rtsp_url`.
 
+The recording keeps the camera's audio when the stream has any (Reolink cameras with audio enabled do), converted to AAC so it fits in the MP4; the video is copied as-is. Cameras without audio still record video. Set `record.audio: false` to leave audio out, or `record.audio_bitrate` (default `96k`) to change its quality.
+
 ```yaml
 global:
   launch_workflow:

@@ -320,11 +320,17 @@
         `;
     }
 
-    function renderRecording(recording) {
+    function recordingPlayerUrl(recording, launchId) {
+        const title = [recording.camera, launchId].filter(Boolean).join(' - ') || 'Launch recording';
+        const params = new URLSearchParams({ src: recording.url || '', title });
+        return `timelapse.html?${params.toString()}`;
+    }
+
+    function renderRecording(recording, launchId) {
         return `
             <div class="launch-camera-card">
                 <strong>${escapeHtml(recording.camera || 'Camera')}</strong>
-                <a class="launch-recording-link" href="${escapeHtml(recording.url)}" target="_blank" rel="noopener">${escapeHtml(recording.filename || 'recording')}</a>
+                <a class="launch-recording-link" href="${escapeHtml(recordingPlayerUrl(recording, launchId))}">${escapeHtml(recording.filename || 'recording')}</a>
                 <span>${escapeHtml(formatBytes(recording.bytes))}</span>
                 <small>${escapeHtml(formatLaunchTime(recording.modified_at))}</small>
             </div>
@@ -342,7 +348,7 @@
                     <div class="launch-time">${escapeHtml(formatLaunchTime(launch.modified_at || (launch.mtime ? launch.mtime * 1000 : '')))}</div>
                 </div>
                 <div class="launch-meta">${escapeHtml(detail)}</div>
-                <div class="launch-camera-grid">${recordings.map(renderRecording).join('')}</div>
+                <div class="launch-camera-grid">${recordings.map(recording => renderRecording(recording, launch.id)).join('')}</div>
             </article>
         `;
     }
