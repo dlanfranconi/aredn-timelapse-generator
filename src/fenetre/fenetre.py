@@ -12,6 +12,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import secrets
 import subprocess
 import threading
@@ -1449,6 +1450,54 @@ def _classify_timelapse_file(
     return "daily"
 
 
+def _timelapse_candidate_names(date_name: str) -> List[str]:
+    return sorted(f"{date_name}.{ext}" for ext in TIMELAPSE_VIDEO_EXTENSIONS)
+
+
+_TIMELAPSE_LIST_CACHE_TTL_S = 300
+_timelapse_list_cache: Dict[tuple, Tuple[float, float, List[Dict]]] = {}
+_timelapse_list_cache_lock = threading.Lock()
+
+
+def cached_camera_timelapses(
+    camera_name: str,
+    work_dir: str,
+    daily_config: Dict,
+    frequent_config: Dict,
+) -> List[Dict]:
+    """discover_camera_timelapses() with a short per-camera cache.
+
+    Every viewer's page asks for each camera's list; daily timelapses change
+    once a day, so a few minutes of staleness is fine. A new day folder
+    (camera folder mtime change) invalidates the entry immediately.
+    """
+    key = (
+        camera_name,
+        work_dir,
+        json.dumps(daily_config, sort_keys=True, default=str),
+        json.dumps(frequent_config, sort_keys=True, default=str),
+    )
+    try:
+        dir_mtime = os.stat(os.path.join(work_dir, "photos", camera_name)).st_mtime
+    except OSError:
+        dir_mtime = 0.0
+    now = time.monotonic()
+    with _timelapse_list_cache_lock:
+        cached = _timelapse_list_cache.get(key)
+        if (
+            cached
+            and cached[1] == dir_mtime
+            and now - cached[0] < _TIMELAPSE_LIST_CACHE_TTL_S
+        ):
+            return cached[2]
+    results = discover_camera_timelapses(
+        camera_name, work_dir, daily_config, frequent_config
+    )
+    with _timelapse_list_cache_lock:
+        _timelapse_list_cache[key] = (now, dir_mtime, results)
+    return results
+
+
 def discover_camera_timelapses(
     camera_name: str,
     work_dir: str,
@@ -1472,26 +1521,30 @@ def discover_camera_timelapses(
             continue
         daily_candidates = []
         frequent_candidates = []
-        for filename in sorted(os.listdir(day_dir)):
-            base, extension = os.path.splitext(filename)
-            if base != date_name:
-                continue
-            extension = extension.lstrip(".").lower()
+        # Stat only the few possible names (<date>.<ext>) instead of listing
+        # the day folder, which also holds thousands of JPEGs; on a spinning
+        # disk with a cold cache that listing is what made this slow.
+        for filename in _timelapse_candidate_names(date_name):
+            extension = filename.rsplit(".", 1)[1]
             timelapse_type = _classify_timelapse_file(
                 filename, daily_config, frequent_config
             )
             if not timelapse_type:
                 continue
             filepath = os.path.join(day_dir, filename)
-            if not os.path.isfile(filepath) or os.path.getsize(filepath) <= 0:
+            try:
+                stat_result = os.stat(filepath)
+            except OSError:
+                continue
+            if not stat.S_ISREG(stat_result.st_mode) or stat_result.st_size <= 0:
                 continue
             item = {
                 "date": date_name,
                 "type": timelapse_type,
                 "format": extension,
                 "url": f"/photos/{camera_name}/{date_name}/{filename}",
-                "bytes": os.path.getsize(filepath),
-                "mtime": int(os.path.getmtime(filepath)),
+                "bytes": stat_result.st_size,
+                "mtime": int(stat_result.st_mtime),
             }
             if timelapse_type == "daily":
                 daily_candidates.append(item)
@@ -1797,7 +1850,7 @@ class FenetreHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
         if not timelapse_enabled:
             timelapses = []
         else:
-            timelapses = discover_camera_timelapses(
+            timelapses = cached_camera_timelapses(
                 camera_name,
                 current_global_config.get("work_dir", "."),
                 current_timelapse_config.get("daily_timelapse", {}) or {},

@@ -966,15 +966,61 @@ function populateTimelapseArchive(select, timelapses, todayStr) {
     select.style.display = 'inline-block';
 }
 
-async function updateTimelapseArchiveSelect(camera, select, todayStr) {
+// Daily timelapses change once a day, so a camera's archive list is fetched
+// only when its card is open, and then reused for a while. (Fetching every
+// camera's list on load and again every minute made the server rescan all
+// photo folders constantly and reset an open dropdown.)
+const TIMELAPSE_ARCHIVE_MAX_AGE_MS = 15 * 60 * 1000;
+
+function requestTimelapseArchive(listItem, camera, todayStr) {
+    listItem._archiveCamera = camera;
+    listItem._archiveToday = todayStr;
+    if (!listItem.querySelector('.camera-details').classList.contains('active')) {
+        return;
+    }
+    loadTimelapseArchive(listItem);
+}
+
+async function loadTimelapseArchive(listItem) {
+    const camera = listItem._archiveCamera;
+    const todayStr = listItem._archiveToday;
+    const select = listItem.querySelector('.select-timelapse-archive');
+    if (!camera || !select || listItem._archiveLoading) {
+        return;
+    }
+    const fresh = listItem._archiveLoadedAt
+        && listItem._archiveLoadedFor === todayStr
+        && Date.now() - listItem._archiveLoadedAt < TIMELAPSE_ARCHIVE_MAX_AGE_MS;
+    if (fresh) {
+        return;
+    }
     const id = cameraId(camera);
+    if (!listItem._archiveLoadedAt) {
+        select.innerHTML = '<option value="">Loading previous timelapses...</option>';
+        select.disabled = true;
+    }
+    listItem._archiveLoading = true;
     try {
         const timelapseData = await fetchCameraTimelapses(id);
         const timelapses = timelapseData.timelapses || [];
-        populateTimelapseArchive(select, timelapses, todayStr);
+        const signature = JSON.stringify(timelapses.map(item => [item.date, item.type, item.url]))
+            + todayStr;
+        listItem._archiveLoadedAt = Date.now();
+        listItem._archiveLoadedFor = todayStr;
+        // Leave the dropdown alone while someone is using it, or if nothing changed.
+        if (document.activeElement !== select && signature !== listItem._archiveSignature) {
+            listItem._archiveSignature = signature;
+            select.disabled = false;
+            populateTimelapseArchive(select, timelapses, todayStr);
+            listItem._archiveEmpty = select.style.display === 'none';
+        }
     } catch (error) {
-        select.style.display = 'none';
+        if (!listItem._archiveLoadedAt) {
+            select.style.display = 'none';
+        }
         console.error(`Failed to load timelapse archive for ${id}:`, error);
+    } finally {
+        listItem._archiveLoading = false;
     }
 }
 
@@ -1218,6 +1264,9 @@ function createCameraListItem(camera) {
         }
         if (isActive !== wasActive) {
             handlePtzWarmToggle(listItem, isActive);
+        }
+        if (isActive) {
+            loadTimelapseArchive(listItem);
         }
     });
 
@@ -1720,13 +1769,13 @@ function updateCamera(camera, cameraData) {
     } else if (inMaintenance) {
         // Nothing is being captured today; keep the archive of past days.
         linkTimelapseToday.style.display = 'none';
-        timelapseArchiveSelect.style.display = '';
-        updateTimelapseArchiveSelect(camera, timelapseArchiveSelect, todayStr);
+        timelapseArchiveSelect.style.display = listItem._archiveEmpty ? 'none' : '';
+        requestTimelapseArchive(listItem, camera, todayStr);
     } else {
         linkTimelapseToday.style.display = '';
-        timelapseArchiveSelect.style.display = '';
+        timelapseArchiveSelect.style.display = listItem._archiveEmpty ? 'none' : '';
         configureTodayTimelapseLink(linkTimelapseToday, camera, todayStr, cameraData);
-        updateTimelapseArchiveSelect(camera, timelapseArchiveSelect, todayStr);
+        requestTimelapseArchive(listItem, camera, todayStr);
     }
 
     refreshCameraMetadata(camera, listItem)

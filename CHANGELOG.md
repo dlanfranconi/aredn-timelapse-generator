@@ -6,6 +6,13 @@ All notable changes to aredn-timelapse-server are documented in this file.
 
 ### Fixed
 
+- The Previous Timelapses dropdown was slow to appear. Every open page
+  asked for all cameras' archive lists on load and again every minute, and
+  each request listed whole day folders (thousands of JPEGs) on disk. The
+  page now fetches a camera's list only when its card is opened and keeps
+  it for 15 minutes without resetting an open dropdown; the server checks
+  only the possible `<date>.<ext>` file names and caches each camera's list
+  for 5 minutes (refreshed at once when a new day folder appears).
 - Saving a camera from the guided Edit Camera dialog no longer clears its
   `disabled` flag (the dialog has no Disabled control, so it was dropped).
 - Public camera page rendering blank. The page loaded Leaflet and
