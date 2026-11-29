@@ -654,7 +654,7 @@ h1 {
     border-radius: 4px;
     display: grid;
     gap: 8px;
-    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-columns: minmax(0, 1fr) auto;
     padding: 8px 10px;
 }
 
@@ -669,8 +669,38 @@ h1 {
     margin-top: 2px;
 }
 
-.camera-order-row button {
+.quick-settings .camera-order-row .camera-order-handle {
     min-width: 38px;
+    padding: 4px 8px;
+    border: 1px solid #ccc;
+    border-radius: 4px;
+    background: #f4f4f4;
+    color: #555;
+    font-size: 1.1em;
+    line-height: 1;
+    letter-spacing: 0;
+    cursor: grab;
+    touch-action: none;
+}
+
+.quick-settings .camera-order-row .camera-order-handle:hover,
+.quick-settings .camera-order-row .camera-order-handle:focus-visible {
+    background: #e8e8e8;
+    color: #222;
+}
+
+.camera-order-list.reordering,
+.camera-order-list.reordering .camera-order-handle {
+    cursor: grabbing;
+    user-select: none;
+}
+
+.camera-order-row.dragging {
+    background: #eef5ff;
+    border-color: #7aa7e6;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+    position: relative;
+    z-index: 1;
 }
 
 .modal[hidden] {
@@ -894,7 +924,7 @@ h1 {
     }
 
     .camera-order-row {
-        grid-template-columns: minmax(0, 1fr) auto auto;
+        grid-template-columns: minmax(0, 1fr) auto;
     }
 }
 

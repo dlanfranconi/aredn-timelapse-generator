@@ -297,12 +297,83 @@ document.addEventListener('DOMContentLoaded', () => {
     });
     sortCameraOrderBtn.addEventListener('click', sortCameraOrderByName);
     saveCameraOrderBtn.addEventListener('click', saveCameraOrder);
-    cameraOrderList.addEventListener('click', event => {
-        const button = event.target.closest('button[data-order-action]');
-        if (!button) {
+    // Drag-to-reorder via the handle on the right of each row. Pointer
+    // events (not HTML5 drag-and-drop) so it also works on touch screens.
+    let cameraOrderDrag = null;
+
+    function finishCameraOrderDrag() {
+        if (!cameraOrderDrag) {
             return;
         }
-        moveCameraOrder(button.dataset.camera, button.dataset.orderAction);
+        const { row } = cameraOrderDrag;
+        cameraOrderDrag = null;
+        row.classList.remove('dragging');
+        cameraOrderList.classList.remove('reordering');
+        const newOrder = Array.from(cameraOrderList.querySelectorAll('.camera-order-row'))
+            .map(item => item.dataset.camera);
+        if (newOrder.join('\n') !== currentCameraOrder.join('\n')) {
+            currentCameraOrder = newOrder;
+            renderCameraOrderList(true);
+        }
+    }
+
+    cameraOrderList.addEventListener('pointerdown', event => {
+        const handle = event.target.closest('.camera-order-handle');
+        if (!handle || event.button > 0) {
+            return;
+        }
+        event.preventDefault();
+        const row = handle.closest('.camera-order-row');
+        handle.setPointerCapture(event.pointerId);
+        cameraOrderDrag = { row, pointerId: event.pointerId };
+        row.classList.add('dragging');
+        cameraOrderList.classList.add('reordering');
+    });
+
+    cameraOrderList.addEventListener('pointermove', event => {
+        if (!cameraOrderDrag || event.pointerId !== cameraOrderDrag.pointerId) {
+            return;
+        }
+        const { row } = cameraOrderDrag;
+        const y = event.clientY;
+        const others = Array.from(cameraOrderList.querySelectorAll('.camera-order-row'))
+            .filter(item => item !== row);
+        const before = others.find(item => {
+            const rect = item.getBoundingClientRect();
+            return y < rect.top + rect.height / 2;
+        });
+        if (before) {
+            if (row.nextElementSibling !== before) {
+                cameraOrderList.insertBefore(row, before);
+            }
+        } else if (cameraOrderList.lastElementChild !== row) {
+            cameraOrderList.appendChild(row);
+        }
+        // Scroll the page while dragging near the top/bottom edge, for long lists.
+        const edge = 60;
+        if (y < edge) {
+            window.scrollBy(0, -12);
+        } else if (y > window.innerHeight - edge) {
+            window.scrollBy(0, 12);
+        }
+    });
+
+    cameraOrderList.addEventListener('pointerup', finishCameraOrderDrag);
+    cameraOrderList.addEventListener('pointercancel', finishCameraOrderDrag);
+
+    cameraOrderList.addEventListener('keydown', event => {
+        const handle = event.target.closest('.camera-order-handle');
+        if (!handle || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) {
+            return;
+        }
+        event.preventDefault();
+        const cameraName = handle.dataset.camera;
+        moveCameraOrder(cameraName, event.key === 'ArrowUp' ? 'up' : 'down');
+        const moved = Array.from(cameraOrderList.querySelectorAll('.camera-order-handle'))
+            .find(item => item.dataset.camera === cameraName);
+        if (moved) {
+            moved.focus();
+        }
     });
     closeAddCameraModalBtn.addEventListener('click', () => hideModal(addCameraModal));
     manageUsersBtn.addEventListener('click', openUserManager);
@@ -1553,19 +1624,14 @@ document.addEventListener('DOMContentLoaded', () => {
                 small.textContent = cameraName;
                 nameWrap.appendChild(small);
             }
-            const upButton = document.createElement('button');
-            upButton.type = 'button';
-            upButton.dataset.orderAction = 'up';
-            upButton.dataset.camera = cameraName;
-            upButton.disabled = index === 0;
-            upButton.textContent = 'Up';
-            const downButton = document.createElement('button');
-            downButton.type = 'button';
-            downButton.dataset.orderAction = 'down';
-            downButton.dataset.camera = cameraName;
-            downButton.disabled = index === currentCameraOrder.length - 1;
-            downButton.textContent = 'Down';
-            row.append(nameWrap, upButton, downButton);
+            const handle = document.createElement('button');
+            handle.type = 'button';
+            handle.className = 'camera-order-handle';
+            handle.dataset.camera = cameraName;
+            handle.title = 'Drag to reorder (or focus and use the arrow keys)';
+            handle.setAttribute('aria-label', `Reorder ${displayName}: drag, or use the up and down arrow keys`);
+            handle.innerHTML = '<span aria-hidden="true">&#8942;&#8942;</span>';
+            row.append(nameWrap, handle);
             cameraOrderList.appendChild(row);
         });
         sortCameraOrderBtn.disabled = false;

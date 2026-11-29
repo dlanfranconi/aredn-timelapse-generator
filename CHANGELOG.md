@@ -53,6 +53,9 @@ All notable changes to aredn-timelapse-server are documented in this file.
   starts with every section collapsed, and no longer repeats the cameras
   and users sections, which have their own guided editors. Saving from it
   keeps cameras and users exactly as loaded.
+- Camera order in the admin page is set by dragging a handle on the right
+  of each row (mouse or touch; arrow keys on a focused handle) instead of
+  Up/Down buttons.
 - The Docker image sets `MALLOC_ARENA_MAX=2` to limit glibc malloc arena
   fragmentation across the per-camera capture threads. Measured with 12
   concurrent 4K captures: 1121 MB peak before, 445 MB with this plus the
