@@ -6,6 +6,12 @@ All notable changes to aredn-timelapse-server are documented in this file.
 
 ### Fixed
 
+- Startup took about 3 minutes on a large archive before the archive,
+  timelapse and launch threads started, because the stale-file cleanup
+  globbed every day folder twice (a full listing of every photo). It now
+  lists each folder once, the "has photos" check stops at the first JPEG,
+  the scan runs in the background, and the launch workflow thread starts
+  right away.
 - Launch automation silently stopped working when its state file was left
   empty (e.g. the process was killed mid-save): every run failed to parse
   it, so no launch was scheduled or recorded and Past Launches stayed

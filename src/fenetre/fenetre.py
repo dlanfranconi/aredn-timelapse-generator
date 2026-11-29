@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import contextlib
+import fnmatch
 import glob
 import base64
 import http.server
@@ -3141,8 +3142,37 @@ def main(argv):
     if not os.path.exists(timelapse_queue_file):
         open(timelapse_queue_file, "a").close()  # Create the file if it does not exist
     get_queue_size_and_set_metric(timelapse_queue_file, timelapse_queue_lock)
-    cleanup_stale_timelapse_artifacts_for_all_cameras()
-    queue_missing_daily_timelapses()
+
+    # The launch workflow doesn't touch photo folders; start it now so the
+    # folder scans below can never delay a launch.
+    launch_workflow_thread_global = Thread(
+        target=launch_workflow_loop, daemon=True, name="launch_workflow_loop"
+    )
+    launch_workflow_thread_global.start()
+    logger.info(f"Starting thread {launch_workflow_thread_global.name}")
+
+    # Scanning every day folder can take minutes on a large archive on a
+    # spinning disk, so do it in the background. The archive and timelapse
+    # threads wait for it below: the cleanup removes leftover temp files and
+    # must not race an encode in progress.
+    def startup_folder_maintenance():
+        started = time.monotonic()
+        try:
+            cleanup_stale_timelapse_artifacts_for_all_cameras()
+            queue_missing_daily_timelapses()
+        except Exception:
+            logger.exception("Startup folder maintenance failed")
+        logger.info(
+            "Startup folder maintenance finished in %.0fs.",
+            time.monotonic() - started,
+        )
+
+    startup_maintenance_thread = Thread(
+        target=startup_folder_maintenance,
+        daemon=True,
+        name="startup_folder_maintenance",
+    )
+    startup_maintenance_thread.start()
 
     logger.info("Disk management thread will start in 10s...")
     interruptible_sleep(10, exit_event)
@@ -3161,6 +3191,8 @@ def main(argv):
 
     logger.info("Archive thread will start in 10s...")
     interruptible_sleep(10, exit_event)
+    while startup_maintenance_thread.is_alive() and not exit_event.is_set():
+        startup_maintenance_thread.join(timeout=5)
     archive_thread_global = Thread(
         target=archive_loop, daemon=True, name="archive_loop"
     )
@@ -3207,14 +3239,6 @@ def main(argv):
         )
     else:
         logger.warning("Frequent timelapse scheduler is disabled.")
-
-    logger.info("Launch workflow thread will start in 5s...")
-    interruptible_sleep(5, exit_event)
-    launch_workflow_thread_global = Thread(
-        target=launch_workflow_loop, daemon=True, name="launch_workflow_loop"
-    )
-    launch_workflow_thread_global.start()
-    logger.info(f"Starting thread {launch_workflow_thread_global.name}")
 
     try:
         while not exit_event.is_set():
@@ -3992,17 +4016,23 @@ def cleanup_stale_timelapse_artifacts(day_dir: str, dry_run: bool = False) -> in
     removed = 0
     daily_path = _daily_timelapse_path(day_dir)
 
-    stale_patterns = [
-        os.path.join(day_dir, ".*.tmp.*"),
-        os.path.join(day_dir, "*.tmp.*"),
-    ]
+    # One directory listing (names only) instead of a glob per pattern: day
+    # folders hold thousands of photos, and this runs for every day folder
+    # at startup.
     date_name = os.path.basename(os.path.normpath(day_dir))
-    for extension in TIMELAPSE_VIDEO_EXTENSIONS:
-        stale_patterns.append(os.path.join(day_dir, f"{date_name}.{extension}"))
+    timelapse_names = {f"{date_name}.{ext}" for ext in TIMELAPSE_VIDEO_EXTENSIONS}
+    candidates = []
+    try:
+        with os.scandir(day_dir) as entries:
+            for entry in entries:
+                if entry.name in timelapse_names or fnmatch.fnmatchcase(
+                    entry.name, "*.tmp.*"
+                ):
+                    candidates.append(entry.path)
+    except OSError:
+        return 0
 
-    for path in sorted(
-        {path for pattern in stale_patterns for path in glob.glob(pattern)}
-    ):
+    for path in sorted(candidates):
         if not os.path.isfile(path):
             continue
         if daily_path and os.path.abspath(path) == os.path.abspath(daily_path):
@@ -4055,9 +4085,14 @@ def _today_date_for_config() -> date:
 
 
 def _day_dir_has_snapshots(day_dir: str) -> bool:
-    for pattern in ("*.jpg", "*.jpeg", "*.JPG", "*.JPEG"):
-        if glob.glob(os.path.join(day_dir, pattern)):
-            return True
+    # Stops at the first photo instead of listing the whole folder per pattern.
+    try:
+        with os.scandir(day_dir) as entries:
+            for entry in entries:
+                if entry.name.lower().endswith((".jpg", ".jpeg")):
+                    return True
+    except OSError:
+        return False
     return False
 
 
