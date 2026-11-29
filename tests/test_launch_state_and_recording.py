@@ -170,6 +170,148 @@ class ActionTimingTest(unittest.TestCase):
         )
 
 
+def _have_ffmpeg():
+    import shutil
+
+    return shutil.which("ffmpeg") and shutil.which("ffprobe")
+
+
+def _probe(path):
+    import subprocess
+
+    out = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration:stream=codec_type",
+            "-of",
+            "json",
+            path,
+        ],
+        capture_output=True,
+        text=True,
+    )
+    return json.loads(out.stdout or "{}")
+
+
+@unittest.skipUnless(_have_ffmpeg(), "ffmpeg not installed")
+class FragmentedRecordingTest(unittest.TestCase):
+    def setUp(self):
+        import subprocess
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.source = os.path.join(self.tmp.name, "source.mkv")
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=320x240:rate=10",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=sample_rate=8000",
+                "-t",
+                "6",
+                "-c:v",
+                "libx264",
+                "-g",
+                "10",
+                "-c:a",
+                "pcm_mulaw",
+                self.source,
+            ],
+            check=True,
+        )
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _command(self, out, duration):
+        cmd = _local_rtsp_ffmpeg_command(self.source, out, {}, duration)
+        # File input instead of RTSP: drop the RTSP-only options.
+        for option in ("-rtsp_transport", "-timeout"):
+            i = cmd.index(option)
+            del cmd[i : i + 2]
+        cmd.insert(cmd.index("-i"), "-re")  # read at real-time speed
+        return cmd
+
+    def test_killed_recording_is_still_playable_and_finalizes(self):
+        import signal
+        import subprocess
+
+        out = os.path.join(self.tmp.name, "rec.mp4")
+        process = subprocess.Popen(
+            self._command(out, 6),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        time.sleep(3.5)
+        process.send_signal(signal.SIGKILL)  # no chance to write a trailer
+        process.wait()
+
+        killed = _probe(out)
+        self.assertGreater(float(killed["format"]["duration"]), 1.0)
+
+        self.assertTrue(launch_workflow.finalize_recording(out))
+        final = _probe(out)
+        self.assertEqual(
+            sorted(s["codec_type"] for s in final["streams"]), ["audio", "video"]
+        )
+        self.assertFalse(os.path.exists(out + ".finalize-tmp"))
+
+
+class RecorderSupervisorTest(unittest.TestCase):
+    def tearDown(self):
+        launch_workflow._local_rtsp_recorders.clear()
+
+    def _recorder(self, returncode, ends_in):
+        process = MagicMock()
+        process.poll.return_value = returncode
+        process.returncode = returncode
+        return {
+            "process": process,
+            "path": "/x/launch-cam.mp4",
+            "paths": ["/x/launch-cam.mp4"],
+            "base_path": "/x/launch-cam.mp4",
+            "part": 1,
+            "source_url": "rtsp://cam/main",
+            "record": {},
+            "ends_at": time.time() + ends_in,
+            "camera": "cam",
+        }
+
+    def test_restarts_early_exit_as_next_part(self):
+        launch_workflow._local_rtsp_recorders["k"] = self._recorder(1, 300)
+        new_process = MagicMock()
+        with patch.object(
+            launch_workflow,
+            "_start_local_rtsp_process",
+            return_value=(new_process, ["ffmpeg"]),
+        ) as start:
+            restarted = launch_workflow.supervise_local_rtsp_recorders()
+        self.assertEqual(restarted[0]["path"], "/x/launch-cam-part2.mp4")
+        remaining = start.call_args.args[3]
+        self.assertTrue(290 <= remaining <= 300)
+        recorder = launch_workflow._local_rtsp_recorders["k"]
+        self.assertIs(recorder["process"], new_process)
+        self.assertEqual(
+            recorder["paths"], ["/x/launch-cam.mp4", "/x/launch-cam-part2.mp4"]
+        )
+
+    def test_leaves_running_or_finished_recorders_alone(self):
+        launch_workflow._local_rtsp_recorders["running"] = self._recorder(None, 300)
+        launch_workflow._local_rtsp_recorders["done"] = self._recorder(0, 5)
+        with patch.object(launch_workflow, "_start_local_rtsp_process") as start:
+            self.assertEqual(launch_workflow.supervise_local_rtsp_recorders(), [])
+        start.assert_not_called()
+
+
 class LocalRtspRecordingCommandTest(unittest.TestCase):
     def test_records_audio_as_aac_by_default(self):
         cmd = _local_rtsp_ffmpeg_command("rtsp://cam/main", "/x/out.mp4", {}, 60)
@@ -178,6 +320,8 @@ class LocalRtspRecordingCommandTest(unittest.TestCase):
         self.assertNotIn("-an", cmd)
         self.assertEqual(cmd[cmd.index("-c:v") + 1], "copy")
         self.assertEqual(cmd[-1], "/x/out.mp4")
+        self.assertIn("+frag_keyframe+empty_moov+default_base_moof", cmd)
+        self.assertEqual(cmd[cmd.index("-timeout") + 1], "20000000")
 
     def test_audio_can_be_turned_off(self):
         cmd = _local_rtsp_ffmpeg_command(

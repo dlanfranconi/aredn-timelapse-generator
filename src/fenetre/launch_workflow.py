@@ -36,6 +36,10 @@ SENSITIVE_QUERY_KEYS = {
 
 LOCAL_RTSP_RECORDING_VENDORS = {"local_rtsp", "local-rtsp", "sunba", "sunba_local"}
 _local_rtsp_recorders: Dict[str, Dict[str, Any]] = {}
+# Recordings being rewritten from fragmented to regular MP4 after a launch.
+_finalizing_paths: set = set()
+_finalizing_lock = threading.Lock()
+LOCAL_RTSP_MIN_RESTART_S = 20
 
 
 def local_rtsp_recording_active(camera_name: str) -> bool:
@@ -1260,6 +1264,8 @@ def list_past_launch_recordings(
         for recorder in _local_rtsp_recorders.values()
         if isinstance(recorder, dict) and recorder.get("path")
     }
+    with _finalizing_lock:
+        in_progress_paths |= set(_finalizing_paths)
     launch_items = []
     for entry in os.scandir(launches_dir):
         if not entry.is_dir():
@@ -1378,6 +1384,7 @@ def run_manual_recording_test(
             "error": "ffmpeg did not finish within the expected time.",
         }
     elapsed_s = time.time() - started_at
+    finalize_recording(output_path)
 
     if (
         completed.returncode != 0
@@ -1690,6 +1697,11 @@ def _local_rtsp_ffmpeg_command(
         str(record.get("loglevel") or "error"),
         "-rtsp_transport",
         transport,
+        # Give up on a stalled stream instead of hanging; the launch loop
+        # restarts a recorder that ends early (see
+        # supervise_local_rtsp_recorders).
+        "-timeout",
+        str(int(float(record.get("rtsp_timeout_s") or 20) * 1_000_000)),
         "-i",
         source_url,
         "-map",
@@ -1716,8 +1728,154 @@ def _local_rtsp_ffmpeg_command(
         command.extend(["-c:v", "copy"])
     else:
         command.extend(["-c:v", video_codec])
-    command.extend(["-movflags", "+faststart", "-y", output_path])
+    # Fragmented MP4 stays playable up to the last fragment written even if
+    # ffmpeg is killed or the container restarts mid-launch; a plain MP4 is
+    # unreadable until its index is written at the very end.
+    # finalize_recording() turns it into a regular faststart MP4 afterwards.
+    command.extend(
+        [
+            # Write each fragment to disk as soon as it's complete.
+            "-flush_packets",
+            "1",
+            "-movflags",
+            "+frag_keyframe+empty_moov+default_base_moof",
+            "-f",
+            "mp4",
+            "-y",
+            output_path,
+        ]
+    )
     return command
+
+
+def finalize_recording(path: str) -> bool:
+    """Rewrite a fragmented MP4 as a regular faststart MP4 (stream copy).
+
+    Regular MP4s seek better in browsers. If the remux fails, the fragmented
+    file is left in place; it still plays.
+    """
+    if not path or not os.path.isfile(path) or os.path.getsize(path) <= 0:
+        return False
+    tmp_path = f"{path}.finalize-tmp"
+    try:
+        completed = subprocess.run(
+            [
+                "ffmpeg",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                path,
+                "-map",
+                "0",
+                "-c",
+                "copy",
+                "-movflags",
+                "+faststart",
+                "-f",
+                "mp4",
+                "-y",
+                tmp_path,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=1800,
+        )
+        if (
+            completed.returncode == 0
+            and os.path.isfile(tmp_path)
+            and os.path.getsize(tmp_path) > 0
+        ):
+            os.replace(tmp_path, path)
+            return True
+        logger.warning(
+            "Could not finalize recording %s: %s",
+            path,
+            (completed.stderr or "").strip()[-300:],
+        )
+    except Exception as exc:
+        logger.warning("Could not finalize recording %s: %s", path, exc)
+    finally:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+    return False
+
+
+def _finalize_recordings_in_background(paths: list[str]) -> None:
+    def run():
+        for path in paths:
+            finalize_recording(path)
+            with _finalizing_lock:
+                _finalizing_paths.discard(os.path.abspath(path))
+
+    with _finalizing_lock:
+        _finalizing_paths.update(os.path.abspath(path) for path in paths)
+    threading.Thread(target=run, name="finalize-recordings", daemon=True).start()
+
+
+def _part_path(base_path: str, part: int) -> str:
+    if part <= 1:
+        return base_path
+    root, extension = os.path.splitext(base_path)
+    return f"{root}-part{part}{extension or '.mp4'}"
+
+
+def _start_local_rtsp_process(source_url: str, path: str, record, duration_s: int):
+    directory = os.path.dirname(path)
+    if directory:
+        os.makedirs(directory, exist_ok=True)
+    command = _local_rtsp_ffmpeg_command(source_url, path, record, duration_s)
+    process = subprocess.Popen(
+        command,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return process, command
+
+
+def supervise_local_rtsp_recorders(now_ts: float | None = None) -> list[Dict]:
+    """Restart recorders whose ffmpeg ended before their window did.
+
+    On a flaky mesh link the RTSP session can drop mid-launch; each restart
+    writes the next -partN.mp4 so earlier footage is kept.
+    """
+    now_ts = time.time() if now_ts is None else now_ts
+    restarted = []
+    for key, recorder in list(_local_rtsp_recorders.items()):
+        process = recorder.get("process")
+        if process is None or process.poll() is None:
+            continue
+        remaining = int(float(recorder.get("ends_at") or 0) - now_ts)
+        if remaining < LOCAL_RTSP_MIN_RESTART_S:
+            continue
+        part = int(recorder.get("part") or 1) + 1
+        path = _part_path(recorder["base_path"], part)
+        try:
+            new_process, command = _start_local_rtsp_process(
+                recorder["source_url"], path, recorder.get("record") or {}, remaining
+            )
+        except Exception as exc:
+            logger.warning("Could not restart launch recorder %s: %s", key, exc)
+            continue
+        logger.warning(
+            "Launch recorder for %s ended early (exit %s); restarted as part %s "
+            "for the remaining %ss.",
+            recorder.get("camera"),
+            process.returncode,
+            part,
+            remaining,
+        )
+        recorder.update(
+            {
+                "process": new_process,
+                "path": path,
+                "part": part,
+                "command": _sanitize_command_for_logs(command),
+            }
+        )
+        recorder.setdefault("paths", []).append(path)
+        restarted.append({"key": key, "part": part, "path": path})
+    return restarted
 
 
 def _file_size(path: str) -> int:
@@ -1782,19 +1940,21 @@ def _execute_local_rtsp_record_action(
         if dry_run:
             return result
 
-        directory = os.path.dirname(output_path)
-        if directory:
-            os.makedirs(directory, exist_ok=True)
-        process = subprocess.Popen(
-            command,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+        process, _ = _start_local_rtsp_process(
+            source_url, output_path, record, duration_s
         )
+        started_at = time.time()
         _local_rtsp_recorders[recording_key] = {
             "process": process,
             "path": output_path,
+            "paths": [output_path],
+            "base_path": output_path,
+            "part": 1,
+            "source_url": source_url,
+            "record": record,
+            "ends_at": started_at + duration_s,
             "command": result["command"],
-            "started_at": time.time(),
+            "started_at": started_at,
             "camera": action["camera"],
         }
         result["pid"] = process.pid
@@ -1813,7 +1973,13 @@ def _execute_local_rtsp_record_action(
                 process.wait(timeout=5)
                 result["killed"] = True
         result["returncode"] = process.poll() if process else None
-        result["bytes"] = _file_size(output_path)
+        paths = (recorder or {}).get("paths") or [output_path]
+        result["parts"] = len(paths)
+        if process:
+            _finalize_recordings_in_background(
+                [path for path in paths if _file_size(path) > 0]
+            )
+        result["bytes"] = sum(_file_size(path) for path in paths)
         result["url"] = (
             _launch_file_url(
                 str((config.get("global") or {}).get("work_dir")), output_path
@@ -2056,6 +2222,8 @@ def run_due_launch_actions(
     if dry_run is None:
         dry_run = _bool_config(workflow.get("dry_run"), True)
 
+    if not dry_run:
+        supervise_local_rtsp_recorders()
     state = load_launch_state(config)
     actions = due_launch_actions(config, now=now, state=state)
     results = []

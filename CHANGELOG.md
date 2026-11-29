@@ -6,6 +6,14 @@ All notable changes to aredn-timelapse-server are documented in this file.
 
 ### Fixed
 
+- `local_rtsp` launch recordings were lost entirely if ffmpeg was killed
+  or the container restarted mid-launch (a plain MP4 is unreadable until
+  its index is written at the end), and a dropped RTSP session ended the
+  recording for the rest of the window. Recordings are now written as
+  fragmented MP4 (playable up to the last second written), converted to a
+  regular MP4 after the window, ffmpeg gives up on a stalled stream after
+  `record.rtsp_timeout_s` (default 20 s), and a recorder that ends early is
+  restarted as `-part2.mp4`, `-part3.mp4`, ... for the rest of the window.
 - Launch actions could fire up to `refresh_interval_s` late (15 min on
   the production config), so a recording meant to start 60 s before
   launch could miss it. Due actions are now checked every 15 s; the
