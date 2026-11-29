@@ -361,6 +361,48 @@ document.addEventListener('DOMContentLoaded', () => {
     cameraOrderList.addEventListener('pointerup', finishCameraOrderDrag);
     cameraOrderList.addEventListener('pointercancel', finishCameraOrderDrag);
 
+    cameraOrderList.addEventListener('change', async event => {
+        const input = event.target.closest('.camera-enabled-toggle input');
+        if (!input) {
+            return;
+        }
+        const cameraName = input.dataset.camera;
+        const enabled = input.checked;
+        input.disabled = true;
+        setStatus(`${enabled ? 'Enabling' : 'Disabling'} ${cameraName}...`, 'info');
+        try {
+            const response = await fetch(`/api/camera/${encodeURIComponent(cameraName)}/enabled`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ enabled }),
+            });
+            const result = await response.json().catch(() => ({}));
+            if (!response.ok) {
+                throw new Error(result.error || `HTTP error! status: ${response.status}`);
+            }
+            // Update the local copy instead of reloading the whole config, so
+            // an unsaved drag-reorder isn't thrown away.
+            const camera = loadedConfigData && loadedConfigData.cameras && loadedConfigData.cameras[cameraName];
+            if (camera) {
+                if (enabled) {
+                    delete camera.disabled;
+                } else {
+                    camera.disabled = true;
+                }
+            }
+            if (result.config_version) {
+                loadedConfigVersion = result.config_version;
+            }
+            const orderDirty = !saveCameraOrderBtn.disabled;
+            renderCameraOrderList(orderDirty);
+            setStatus((result.message || 'Camera updated.') + configWriteDetails(result), 'success');
+        } catch (error) {
+            input.checked = !enabled;
+            input.disabled = false;
+            setStatus(`Error updating ${cameraName}: ${error.message}`, 'error');
+        }
+    });
+
     cameraOrderList.addEventListener('keydown', event => {
         const handle = event.target.closest('.camera-order-handle');
         if (!handle || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) {
@@ -1631,7 +1673,22 @@ document.addEventListener('DOMContentLoaded', () => {
             handle.title = 'Drag to reorder (or focus and use the arrow keys)';
             handle.setAttribute('aria-label', `Reorder ${displayName}: drag, or use the up and down arrow keys`);
             handle.innerHTML = '<span aria-hidden="true">&#8942;&#8942;</span>';
-            row.append(nameWrap, handle);
+            const toggle = document.createElement('label');
+            toggle.className = 'camera-enabled-toggle';
+            toggle.title = 'Turn captures for this camera on or off (saves immediately)';
+            const toggleInput = document.createElement('input');
+            toggleInput.type = 'checkbox';
+            toggleInput.dataset.camera = cameraName;
+            toggleInput.checked = camera.disabled !== true;
+            toggleInput.setAttribute('aria-label', `${displayName} enabled`);
+            const toggleTrack = document.createElement('span');
+            toggleTrack.className = 'camera-enabled-track';
+            toggleTrack.setAttribute('aria-hidden', 'true');
+            const toggleText = document.createElement('span');
+            toggleText.className = 'camera-enabled-text';
+            toggleText.textContent = toggleInput.checked ? 'On' : 'Off';
+            toggle.append(toggleInput, toggleTrack, toggleText);
+            row.append(nameWrap, toggle, handle);
             cameraOrderList.appendChild(row);
         });
         sortCameraOrderBtn.disabled = false;

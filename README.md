@@ -219,7 +219,7 @@ cameras:
     maintenance_note: Back after the tower work on Dec 5
 ```
 
-`disabled: true` also stops captures, but without the badge. Use `visibility: hidden` to remove a camera from the main page entirely.
+`disabled: true` (the On/Off switch on each camera row in the admin page) also stops captures, but without the badge. Use `visibility: hidden` to remove a camera from the main page entirely.
 
 ### Map Location Privacy
 

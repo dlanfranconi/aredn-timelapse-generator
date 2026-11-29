@@ -266,6 +266,41 @@ class ConfigServerTestCase(unittest.TestCase):
             updated_data_yaml["global"]["ui"]["camera_order"], ["a-cam", "z-cam"]
         )
 
+    def test_camera_enabled_toggle(self):
+        self.test_config_data["cameras"] = {
+            "cam1": {"url": "http://localhost", "maintenance": True},
+            "cam2": {"url": "http://other"},
+        }
+        with open(self.temp_config_file.name, "w") as f:
+            yaml.safe_dump(self.test_config_data, f)
+
+        def put(name, body):
+            return self.app.put(
+                f"/api/camera/{name}/enabled",
+                data=json.dumps(body),
+                content_type="application/json",
+            )
+
+        def cameras():
+            with open(self.temp_config_file.name) as f:
+                return yaml.safe_load(f)["cameras"]
+
+        response = put("cam1", {"enabled": False})
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json["config_version"])
+        self.assertEqual(
+            cameras()["cam1"],
+            {"url": "http://localhost", "maintenance": True, "disabled": True},
+        )
+        self.assertEqual(cameras()["cam2"], {"url": "http://other"})
+
+        self.assertEqual(put("cam1", {"enabled": True}).status_code, 200)
+        self.assertNotIn("disabled", cameras()["cam1"])
+        self.assertTrue(cameras()["cam1"]["maintenance"])
+
+        self.assertEqual(put("cam1", {"enabled": "no"}).status_code, 400)
+        self.assertEqual(put("nope", {"enabled": True}).status_code, 404)
+
     def test_admin_logout_returns_no_store_redirect_page(self):
         response = self.app.get("/logout")
 

@@ -2370,6 +2370,55 @@ def update_camera_order():
         return jsonify({"error": f"Failed to update camera order: {str(e)}"}), 500
 
 
+@app.route("/api/camera/<path:camera_name>/enabled", methods=["PUT"])
+def update_camera_enabled(camera_name):
+    """Turn one camera on or off (`disabled: true`) without the full editor."""
+    try:
+        payload = request.get_json(force=True) or {}
+        enabled = payload.get("enabled")
+        if not isinstance(enabled, bool):
+            return jsonify({"error": "'enabled' must be true or false."}), 400
+
+        config_file_path = _config_file_path()
+        raw_config, config = _load_effective_config_with_raw()
+        cameras = config.get("cameras") or {}
+        camera = cameras.get(camera_name) if isinstance(cameras, dict) else None
+        if not isinstance(camera, dict):
+            return jsonify({"error": f"Camera '{camera_name}' not found."}), 404
+
+        if enabled:
+            camera.pop("disabled", None)
+        else:
+            camera["disabled"] = True
+
+        config_to_write = _merge_effective_config(raw_config, config)
+        backup_path = _write_yaml_for_bind_mount(config_file_path, config_to_write)
+        publish_result = _publish_public_artifacts(config)
+        runtime_reload = _reload_after_config_write()
+        state = "enabled" if enabled else "disabled"
+        return (
+            jsonify(
+                {
+                    "message": f"Camera '{camera_name}' {state}.",
+                    "camera": camera_name,
+                    "enabled": enabled,
+                    "config_version": _config_version(config_file_path),
+                    **publish_result,
+                    "runtime_reload": runtime_reload,
+                    **_config_write_metadata(config_file_path, backup_path),
+                }
+            ),
+            200,
+        )
+    except BadRequest:
+        return (
+            jsonify({"error": "Invalid JSON format in request body or empty body."}),
+            400,
+        )
+    except Exception as e:
+        return jsonify({"error": f"Failed to update camera: {str(e)}"}), 500
+
+
 @app.route("/")
 def serve_ui_page():
     return send_from_directory("static/admin", "index.html")
