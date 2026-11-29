@@ -20,10 +20,24 @@ All notable changes to aredn-timelapse-server are documented in this file.
   or under that size, keeping archive clips watchable over the mesh.
   `0` disables it.
 
+- Memory blow-ups with many high-resolution cameras. Every camera thread
+  decoded, post-processed and saved its full-resolution frame at the same
+  time (a 4K frame peaks at ~130 MB through that pipeline), and each thread
+  then held that frame through its sleep only to compute SSIM on a 50x50
+  crop. With ~27 cameras that pushed the process past 2 GB within seconds
+  of startup. Now:
+  - `global.max_concurrent_image_jobs` (default `4`) bounds how many cameras
+    work on a decoded frame at once. Network fetches stay outside the limit,
+    so slow mesh downloads still run in parallel.
+  - Camera threads keep only the small SSIM reference between captures and
+    drop the full frame once it is saved.
+
 ### Changed
 
 - The Docker image sets `MALLOC_ARENA_MAX=2` to limit glibc malloc arena
-  fragmentation across the per-camera capture threads.
+  fragmentation across the per-camera capture threads. Measured with 12
+  concurrent 4K captures: 1121 MB peak before, 445 MB with this plus the
+  default image-job limit.
 
 ## [2.1.2] - 2026-09-03
 

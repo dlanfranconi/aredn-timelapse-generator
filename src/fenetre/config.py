@@ -28,6 +28,7 @@ DEFAULT_DAILY_TIMELAPSE_FFMPEG_OPTIONS = (
     "-c:v libx264 -preset medium -crf 28 -pix_fmt yuv420p -movflags +faststart"
 )
 DEFAULT_DAILY_TIMELAPSE_TARGET_SIZE_MB = 20
+DEFAULT_MAX_CONCURRENT_IMAGE_JOBS = 4
 
 
 class ConfigError(Exception):
@@ -202,6 +203,7 @@ def _validate_global(cfg: Dict, errors) -> Dict:
         "mqtt",
         "profiler",
         "serialize_background_jobs",
+        "max_concurrent_image_jobs",
         "launch_workflow",
         "rocket_launches",
     }
@@ -305,6 +307,16 @@ def _validate_global(cfg: Dict, errors) -> Dict:
         errors,
         default=5,
         min_value=0,
+    )
+    # How many camera threads may decode/post-process/save full-resolution
+    # frames at once. A 4K frame peaks around 130 MB through that pipeline, so
+    # letting ~30 cameras do it simultaneously spikes past a few GB.
+    out["max_concurrent_image_jobs"] = _int(
+        cfg.get("max_concurrent_image_jobs"),
+        "global.max_concurrent_image_jobs",
+        errors,
+        default=DEFAULT_MAX_CONCURRENT_IMAGE_JOBS,
+        min_value=1,
     )
     serialize_background_jobs = cfg.get("serialize_background_jobs")
     if isinstance(serialize_background_jobs, bool):

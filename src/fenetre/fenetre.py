@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import contextlib
 import glob
 import base64
 import http.server
@@ -82,7 +83,7 @@ from fenetre.camera_utils import (
     format_shutter_speed,
     sanitize_url_for_logs,
 )
-from fenetre.config import config_load
+from fenetre.config import DEFAULT_MAX_CONCURRENT_IMAGE_JOBS, config_load
 from fenetre.daylight import observe_daylight_frame, run_end_of_day
 from fenetre.launch_workflow import (
     camera_name_for_recording_path,
@@ -340,6 +341,32 @@ def configure_mqtt_manager(global_cfg: Dict) -> None:
 def configure_profiler(global_cfg: Dict) -> None:
     profiler.configure(global_cfg.get("profiler", {}))
     profiler.start()
+
+
+# Bounds how many camera threads hold and work on a full-resolution decoded
+# frame at once (decode, post-process, save). Network fetches stay outside it
+# so slow mesh links still download in parallel.
+_image_job_slots = threading.BoundedSemaphore(DEFAULT_MAX_CONCURRENT_IMAGE_JOBS)
+_image_job_slots_size = DEFAULT_MAX_CONCURRENT_IMAGE_JOBS
+
+
+def configure_image_job_slots(global_cfg: Dict) -> None:
+    global _image_job_slots, _image_job_slots_size
+    size = int(
+        global_cfg.get("max_concurrent_image_jobs", DEFAULT_MAX_CONCURRENT_IMAGE_JOBS)
+    )
+    if size != _image_job_slots_size:
+        # Holders of the old semaphore release into it; new work uses the new one.
+        _image_job_slots = threading.BoundedSemaphore(size)
+        _image_job_slots_size = size
+        logger.info("Concurrent image jobs limited to %d.", size)
+
+
+@contextlib.contextmanager
+def image_job_slot():
+    slots = _image_job_slots
+    with slots:
+        yield
 
 
 def derive_global_config(global_cfg: Dict) -> Dict:
@@ -1030,20 +1057,25 @@ def snap(camera_name, camera_config: Dict):
     if not current_config_matches_snap_thread():
         return
     previous_exif_bytes = previous_pic.info.get("exif") or b""
-    if len(camera_config.get("postprocessing", [])) > 0:
-        with profiler.timed(f"camera.{camera_name}.postprocess"):
-            previous_pic = postprocess(
+    with image_job_slot():
+        if len(camera_config.get("postprocessing", [])) > 0:
+            with profiler.timed(f"camera.{camera_name}.postprocess"):
+                previous_pic = postprocess(
+                    previous_pic,
+                    camera_config.get("postprocessing", []),
+                    global_config,
+                    camera_config,
+                )
+        with profiler.timed(f"camera.{camera_name}.daylight_observe"):
+            observe_daylight_frame(
+                camera_name,
+                previous_pic_fullpath,
                 previous_pic,
-                camera_config.get("postprocessing", []),
-                global_config,
-                camera_config,
+                camera_config.get("sky_area"),
             )
-    with profiler.timed(f"camera.{camera_name}.daylight_observe"):
-        observe_daylight_frame(
-            camera_name,
-            previous_pic_fullpath,
-            previous_pic,
-            camera_config.get("sky_area"),
+        # SSIM only needs a small crop; keep that instead of the full frame.
+        previous_ssim_ref = ssim_reference(
+            previous_pic, camera_config.get("ssim_area", None)
         )
     fixed_snap_interval = camera_config.get("snap_interval_s", None)
     if camera_name not in sleep_intervals:
@@ -1059,14 +1091,21 @@ def snap(camera_name, camera_config: Dict):
         # Immediately save the previous pic to disk. Held under RELOCATE_LOCK so
         # an admin-triggered media_dir relocation cannot swap the photos/launches
         # symlink out from under an in-progress write.
-        with RELOCATE_LOCK:
-            write_pic_to_disk(
-                previous_pic,
-                previous_pic_fullpath,
-                camera_config.get("mozjpeg_optimize", False),
-                previous_exif_bytes,
-            )
+        # previous_pic is None when we loop back without a new capture (a
+        # deferred live-view capture); it was already written.
+        if previous_pic is not None:
+            with image_job_slot(), RELOCATE_LOCK:
+                write_pic_to_disk(
+                    previous_pic,
+                    previous_pic_fullpath,
+                    camera_config.get("mozjpeg_optimize", False),
+                    previous_exif_bytes,
+                )
+            # Saved; drop the full-resolution frame instead of holding it
+            # through the sleep (~11-25 MB per camera).
+            previous_pic = None
 
+        with RELOCATE_LOCK:
             # Read EXIF data that will be used for metrics
             from .postprocess import get_exif_dict
 
@@ -1230,28 +1269,30 @@ def snap(camera_name, camera_config: Dict):
             logger.error(f"{camera_name}: Could not fetch picture.")
             raise ValueError
         new_exif_bytes = new_pic.info.get("exif") or b""
-        if len(camera_config.get("postprocessing", [])) > 0:
-            with profiler.timed(f"camera.{camera_name}.postprocess"):
-                new_pic = postprocess(
+        # The capture above only holds the compressed bytes (PIL decodes
+        # lazily); the full-resolution work happens here, bounded.
+        with image_job_slot():
+            if len(camera_config.get("postprocessing", [])) > 0:
+                with profiler.timed(f"camera.{camera_name}.postprocess"):
+                    new_pic = postprocess(
+                        new_pic,
+                        camera_config.get("postprocessing", []),
+                        global_config,
+                        camera_config,
+                    )
+            with profiler.timed(f"camera.{camera_name}.daylight_observe"):
+                observe_daylight_frame(
+                    camera_name,
+                    new_pic_fullpath,
                     new_pic,
-                    camera_config.get("postprocessing", []),
-                    global_config,
-                    camera_config,
+                    camera_config.get("sky_area"),
                 )
-        with profiler.timed(f"camera.{camera_name}.daylight_observe"):
-            observe_daylight_frame(
-                camera_name,
-                new_pic_fullpath,
-                new_pic,
-                camera_config.get("sky_area"),
-            )
+            new_ssim_ref = ssim_reference(new_pic, camera_config.get("ssim_area", None))
         # SSIM activity logic. With snap_interval_s set, SSIM can still
         # temporarily switch the next capture to activity_interval_s.
         if not sunrise_sunset:
             with profiler.timed(f"camera.{camera_name}.ssim"):
-                ssim = get_ssim_for_area(
-                    previous_pic, new_pic, camera_config.get("ssim_area", None)
-                )
+                ssim = compare_ssim_references(previous_ssim_ref, new_ssim_ref)
             ssim_setpoint = camera_config.get("ssim_setpoint", 0.85)
             if fixed_snap_interval:
                 sleep_intervals[camera_name] = (
@@ -1281,10 +1322,77 @@ def snap(camera_name, camera_config: Dict):
             end_time - start_time
         )
         previous_pic = new_pic
+        previous_ssim_ref = new_ssim_ref
         previous_exif_bytes = new_exif_bytes
         previous_pic_dir = new_pic_dir
         previous_pic_fullpath = new_pic_fullpath
         previous_mode = current_mode
+
+
+def _ssim_crop_points(
+    size: Tuple[int, int], area: str
+) -> Optional[Tuple[int, int, int, int]]:
+    crop_points_list = [float(i) for i in area.split(",")]
+    img_width, img_height = size
+
+    # If all values are <= 1.0, treat them as ratios
+    if all(v <= 1.0 for v in crop_points_list):
+        x1 = int(img_width * crop_points_list[0])
+        y1 = int(img_height * crop_points_list[1])
+        x2 = int(img_width * crop_points_list[2])
+        y2 = int(img_height * crop_points_list[3])
+    else:  # Otherwise, treat as absolute pixel values (legacy)
+        x1, y1, x2, y2 = (int(v) for v in crop_points_list[:4])
+
+    crop_points = (
+        max(0, min(img_width, x1)),
+        max(0, min(img_height, y1)),
+        max(0, min(img_width, x2)),
+        max(0, min(img_height, y2)),
+    )
+    if crop_points[2] <= crop_points[0] or crop_points[3] <= crop_points[1]:
+        logger.warning(
+            "Invalid SSIM crop area %s for image size %s; skipping SSIM crop.",
+            area,
+            size,
+        )
+        return None
+    logger.debug(f"SSIM crop points: {crop_points}")
+    return crop_points
+
+
+def ssim_reference(
+    image: Image.Image, area: Optional[str]
+) -> Optional[Tuple[Tuple[int, int], np.ndarray]]:
+    """The grayscale pixels SSIM compares, plus the source size.
+
+    With an ssim_area this is a 50x50 crop, so a camera thread can keep it
+    between captures instead of the full-resolution frame. Returns None when
+    the area is invalid for this image (SSIM is then treated as 1.0).
+    """
+    target = image
+    if area:
+        crop_points = _ssim_crop_points(image.size, area)
+        if crop_points is None:
+            return None
+        target = image.resize((50, 50), box=crop_points)
+    return image.size, np.array(target.convert("L"))
+
+
+def compare_ssim_references(
+    ref1: Optional[Tuple[Tuple[int, int], np.ndarray]],
+    ref2: Optional[Tuple[Tuple[int, int], np.ndarray]],
+) -> float:
+    if ref1 is None or ref2 is None:
+        return 1.0
+    size1, pixels1 = ref1
+    size2, pixels2 = ref2
+    if size1 != size2:
+        logger.error(
+            f"Images {size1} and {size2} are not the same size, cannot compare SSIM."
+        )
+        return 1.0
+    return structural_similarity(pixels1, pixels2, data_range=255)
 
 
 def get_ssim_for_area(
@@ -1295,54 +1403,9 @@ def get_ssim_for_area(
             f"Images {image1.size} and {image2.size} are not the same size, cannot compare SSIM."
         )
         return 1.0
-
-    target_image1 = image1
-    target_image2 = image2
-
-    # Compute SSIM on the full image.
-    if area:
-        crop_points_list = [float(i) for i in area.split(",")]
-
-        # If all values are <= 1.0, treat them as ratios
-        if all(v <= 1.0 for v in crop_points_list):
-            img_width, img_height = image1.size
-            x1 = int(img_width * crop_points_list[0])
-            y1 = int(img_height * crop_points_list[1])
-            x2 = int(img_width * crop_points_list[2])
-            y2 = int(img_height * crop_points_list[3])
-            crop_points = (x1, y1, x2, y2)
-        else:  # Otherwise, treat as absolute pixel values (legacy)
-            crop_points = (
-                int(crop_points_list[0]),
-                int(crop_points_list[1]),
-                int(crop_points_list[2]),
-                int(crop_points_list[3]),
-            )
-
-        img_width, img_height = image1.size
-        x1, y1, x2, y2 = crop_points
-        crop_points = (
-            max(0, min(img_width, x1)),
-            max(0, min(img_height, y1)),
-            max(0, min(img_width, x2)),
-            max(0, min(img_height, y2)),
-        )
-        if crop_points[2] <= crop_points[0] or crop_points[3] <= crop_points[1]:
-            logger.warning(
-                "Invalid SSIM crop area %s for image size %s; skipping SSIM crop.",
-                area,
-                image1.size,
-            )
-            return 1.0
-
-        logger.debug(f"SSIM crop points: {crop_points}")
-        target_image1 = image1.resize((50, 50), box=crop_points)
-        target_image2 = image2.resize((50, 50), box=crop_points)
-
-    image1_np = np.array(target_image1.convert("L"))
-    image2_np = np.array(target_image2.convert("L"))
-
-    return structural_similarity(image1_np, image2_np, data_range=255)
+    return compare_ssim_references(
+        ssim_reference(image1, area), ssim_reference(image2, area)
+    )
 
 
 def _cors_allow_origin_for_request(request_origin, cors_config):
@@ -3108,6 +3171,7 @@ def load_and_apply_configuration(initial_load=False, config_file_override=None):
         )
         apply_module_levels(global_config.get("logging_levels", {}))
         configure_profiler(global_config)
+        configure_image_job_slots(global_config)
         configure_mqtt_manager(global_config)
         try:
             if ensure_default_admin_user(config_path_to_load):
@@ -3161,6 +3225,7 @@ def load_and_apply_configuration(initial_load=False, config_file_override=None):
         admin_server_config = new_admin_server_config
         timelapse_config = new_timelapse_config
         configure_profiler(global_config)
+        configure_image_job_slots(global_config)
         configure_mqtt_manager(global_config)
 
     # Update cameras_config and manage camera threads

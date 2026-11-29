@@ -506,6 +506,15 @@ timelapse:
     target_size_MB: 20
 ```
 
+## Memory Use With Many Cameras
+
+Each capture of a 4K camera briefly needs ~130 MB while it is decoded, post-processed and saved. `global.max_concurrent_image_jobs` (default `4`) caps how many cameras do that at once; network fetches are not counted, so slow mesh cameras still download in parallel. On small shared hosts, `2` keeps the peak lower at the cost of a little capture latency.
+
+```yaml
+global:
+  max_concurrent_image_jobs: 4
+```
+
 ## Storage Management
 
 Storage limits are enforced in two passes when `global.storage_management.enabled` is true:
