@@ -4,7 +4,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from fenetre.timelapse import create_incremental_hls_timelapse, create_timelapse
+from fenetre.timelapse import (
+    apply_target_size_cap,
+    create_incremental_hls_timelapse,
+    create_timelapse,
+)
 
 
 class TestTimelapse(unittest.TestCase):
@@ -112,6 +116,61 @@ class TestTimelapse(unittest.TestCase):
         self.assertIn("-c:v", args[0])
         self.assertIn("h264_v4l2m2m", args[0])
         self.assertIn(".mp4", args[0][-1])
+
+
+class TestApplyTargetSizeCap(unittest.TestCase):
+    BASE = ["-c:v", "libx264", "-preset", "medium", "-crf", "28"]
+
+    def _maxrate_kbps(self, args):
+        return int(args[args.index("-maxrate") + 1].rstrip("k"))
+
+    def test_caps_bitrate_to_hit_target(self):
+        # 1147 frames at 60 fps is ~19 s; 20 MB over that is ~7.7 Mbps, less headroom.
+        args = apply_target_size_cap(self.BASE, 1147, 60, 20)
+        kbps = self._maxrate_kbps(args)
+        self.assertLessEqual(kbps * 1147 / 60 / 8 / 1024, 20)
+        self.assertGreater(kbps, 6000)
+        self.assertEqual(args[args.index("-bufsize") + 1], f"{kbps * 2}k")
+        self.assertEqual(args[: len(self.BASE)], self.BASE)
+
+    def test_replaces_existing_maxrate(self):
+        base = self.BASE + ["-maxrate", "6M", "-bufsize", "12M"]
+        args = apply_target_size_cap(base, 1440, 60, 20)
+        self.assertEqual(args.count("-maxrate"), 1)
+        self.assertEqual(args.count("-bufsize"), 1)
+        self.assertNotIn("6M", args)
+
+    def test_disabled_when_zero_or_none(self):
+        self.assertEqual(apply_target_size_cap(self.BASE, 1000, 60, 0), self.BASE)
+        self.assertEqual(apply_target_size_cap(self.BASE, 1000, 60, None), self.BASE)
+
+    def test_skips_hardware_encoder(self):
+        base = ["-c:v", "h264_v4l2m2m", "-b:v", "5M"]
+        self.assertEqual(apply_target_size_cap(base, 1000, 30, 20), base)
+
+    def test_floor_for_very_long_inputs(self):
+        args = apply_target_size_cap(self.BASE, 10_000_000, 60, 20)
+        self.assertEqual(self._maxrate_kbps(args), 300)
+
+    @patch("fenetre.timelapse.subprocess.run")
+    @patch("fenetre.timelapse.get_image_dimensions", return_value=(2560, 1440))
+    @patch("fenetre.timelapse.is_raspberry_pi", return_value=False)
+    def test_create_timelapse_passes_cap_to_ffmpeg(self, _pi, _dims, mock_run):
+        with tempfile.TemporaryDirectory() as day:
+            for i in range(120):
+                with open(os.path.join(day, f"img{i:04d}.jpg"), "wb") as f:
+                    f.write(b"x" * (i + 1))
+            create_timelapse(
+                dir=day,
+                overwrite=True,
+                tmp_dir=day,
+                ffmpeg_options=" ".join(self.BASE),
+                framerate=60,
+                target_size_mb=20,
+            )
+        cmd = mock_run.call_args_list[-1][0][0]
+        self.assertIn("-maxrate", cmd)
+        self.assertIn("-crf", cmd)
 
 
 if __name__ == "__main__":

@@ -134,8 +134,12 @@ def check_dir_has_timelapse(daydir):
         timelapse_filepath = os.path.join(
             daydir, f"{subdirectory}.{timelapse_video_ext}"
         )
+        # Any non-empty file counts. A size floor (this used to require
+        # >1 MiB) makes short days -- a camera that was offline most of the
+        # day -- look like they have no timelapse forever, so they get
+        # re-queued and re-encoded every archive pass without end.
         if os.path.isfile(timelapse_filepath):
-            if os.path.getsize(timelapse_filepath) > 1024 * 1024:
+            if os.path.getsize(timelapse_filepath) > 0:
                 return True
     return False
 
@@ -206,6 +210,7 @@ def archive_daydir(
                     dry_run=dry_run,
                     ffmpeg_options=daily_cfg.get("ffmpeg_options"),
                     file_extension=daily_cfg.get("file_extension"),
+                    target_size_mb=daily_cfg.get("target_size_MB"),
                 )
             else:
                 add_to_timelapse_queue(

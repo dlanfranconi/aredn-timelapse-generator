@@ -27,6 +27,7 @@ DEFAULT_FREQUENT_TIMELAPSE_FFMPEG_OPTIONS = (
 DEFAULT_DAILY_TIMELAPSE_FFMPEG_OPTIONS = (
     "-c:v libx264 -preset medium -crf 28 -pix_fmt yuv420p -movflags +faststart"
 )
+DEFAULT_DAILY_TIMELAPSE_TARGET_SIZE_MB = 20
 
 
 class ConfigError(Exception):
@@ -1079,6 +1080,15 @@ def _validate_timelapse(cfg: Dict, errors) -> Dict:
             errors,
             default=1080,
             min_value=90,
+        )
+        # Cap each daily video at roughly this many MB (0 disables) so archive
+        # timelapses stay watchable over slow AREDN mesh links.
+        dt_out["target_size_MB"] = _float(
+            dt.get("target_size_MB"),
+            "timelapse.daily_timelapse.target_size_MB",
+            errors,
+            default=DEFAULT_DAILY_TIMELAPSE_TARGET_SIZE_MB,
+            min_value=0,
         )
         out["daily_timelapse"] = dt_out
 

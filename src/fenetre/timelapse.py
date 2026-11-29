@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import threading
 from io import TextIOWrapper
-from typing import Optional
+from typing import List, Optional
 import shutil
 import math
 
@@ -58,6 +58,46 @@ def _filter_image_files(image_files, destructive: bool = False):
         image_files[0] if image_files else "",
     )
     return filtered, images_count_before
+
+
+# Headroom for MP4 container overhead and VBV overshoot, so the result lands
+# at or just under the target rather than just over it.
+_TARGET_SIZE_HEADROOM = 0.9
+_MIN_TARGET_BITRATE_KBPS = 300
+_HARDWARE_ENCODERS = ("h264_v4l2m2m",)
+
+
+def apply_target_size_cap(
+    ffmpeg_args: List[str],
+    frame_count: int,
+    framerate: int,
+    target_size_mb: Optional[float],
+) -> List[str]:
+    """Cap the encoder's peak bitrate so the output lands near target_size_mb.
+
+    Quality-based settings (-crf) are kept, so quiet scenes still come out
+    smaller than the target; -maxrate/-bufsize only stop busy scenes from
+    blowing past it. Any -maxrate/-bufsize already in the options is replaced.
+    """
+    if not target_size_mb or target_size_mb <= 0 or frame_count <= 0:
+        return list(ffmpeg_args)
+    if any(enc in ffmpeg_args for enc in _HARDWARE_ENCODERS):
+        return list(ffmpeg_args)
+    duration_s = frame_count / float(framerate or 30)
+    kbps = int(target_size_mb * 8 * 1024 * _TARGET_SIZE_HEADROOM / duration_s)
+    kbps = max(kbps, _MIN_TARGET_BITRATE_KBPS)
+
+    out = []
+    skip_next = False
+    for arg in ffmpeg_args:
+        if skip_next:
+            skip_next = False
+            continue
+        if arg in ("-maxrate", "-bufsize"):
+            skip_next = True
+            continue
+        out.append(arg)
+    return out + ["-maxrate", f"{kbps}k", "-bufsize", f"{kbps * 2}k"]
 
 
 def _compute_scale_vf(width: int, height: int, max_width: int, max_height: int) -> str:
@@ -428,6 +468,7 @@ def create_timelapse(
     max_height: Optional[int] = None,
     log_max_bytes: int = 10000000,
     log_backup_count: int = 5,
+    target_size_mb: Optional[float] = None,
 ) -> bool:
     if not os.path.exists(dir):
         raise FileNotFoundError(dir)
@@ -525,7 +566,11 @@ def create_timelapse(
     if not ffmpeg_options:
         # FFMPEG output options
         ffmpeg_options = default_encoder_options
-    ffmpeg_cmd.extend(ffmpeg_options.split(" "))
+    ffmpeg_cmd.extend(
+        apply_target_size_cap(
+            ffmpeg_options.split(), images_count, framerate, target_size_mb
+        )
+    )
 
     if two_pass:
         # FFMPEG output

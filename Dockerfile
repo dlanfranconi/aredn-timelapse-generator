@@ -43,9 +43,13 @@ ARG TARGETARCH
 # "ubuntu" account at 1000, which collides with groupadd/useradd here.
 ARG FENETRE_UID=10000
 
+# MALLOC_ARENA_MAX: each camera runs in its own thread and decodes
+# multi-megapixel JPEGs; glibc's default of one malloc arena per thread lets
+# that freed memory pile up as fragmentation (GBs of RSS on ~30 cameras).
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
+    MALLOC_ARENA_MAX=2 \
     VIRTUAL_ENV=/srv/fenetre/venv \
     PATH=/srv/fenetre/venv/bin:$PATH
 

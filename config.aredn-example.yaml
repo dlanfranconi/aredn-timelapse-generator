@@ -136,6 +136,8 @@ timelapse:
   daily_timelapse:
     enabled: true
     framerate: 60
+    # Cap each daily video near this size so it plays over the mesh (0 = off).
+    target_size_MB: 20
     max_width: 1920
     max_height: 1080
     ffmpeg_2pass: false

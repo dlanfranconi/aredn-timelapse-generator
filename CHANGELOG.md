@@ -2,6 +2,29 @@
 
 All notable changes to aredn-timelapse-server are documented in this file.
 
+## [2.1.3] - 2026-11-28
+
+### Fixed
+
+- The archiver no longer re-encodes short days' daily timelapses forever.
+  It used to count a timelapse as present only if it was over 1 MiB, so a
+  day with few photos (a camera that was offline most of the day) produced
+  a valid but small video, looked "missing", and was re-queued and
+  re-encoded on every archive pass (~every 13 minutes), keeping CPU and
+  disk busy and never archiving the day. Any non-empty file now counts.
+
+### Added
+
+- `timelapse.daily_timelapse.target_size_MB` (default `20`) caps each daily
+  timelapse's peak bitrate from the day's frame count so the file lands at
+  or under that size, keeping archive clips watchable over the mesh.
+  `0` disables it.
+
+### Changed
+
+- The Docker image sets `MALLOC_ARENA_MAX=2` to limit glibc malloc arena
+  fragmentation across the per-camera capture threads.
+
 ## [2.1.2] - 2026-09-03
 
 ### Changed

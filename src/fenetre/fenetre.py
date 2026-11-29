@@ -3706,6 +3706,7 @@ def timelapse_loop():
                     max_height=daily_cfg.get("max_height"),
                     log_max_bytes=global_config.get("log_max_bytes", 10000000),
                     log_backup_count=global_config.get("log_backup_count", 5),
+                    target_size_mb=daily_cfg.get("target_size_MB"),
                 )
                 logging.info(f"ffmpeg ran. Result is {result}")
                 if result:

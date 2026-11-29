@@ -496,6 +496,16 @@ global:
     discovery_prefix: homeassistant
 ```
 
+## Daily Timelapse Size
+
+Daily archive timelapses are capped at roughly `timelapse.daily_timelapse.target_size_MB` (default `20`) so they stay watchable over slow AREDN mesh links. Fenetre works out the clip length from the day's frame count and framerate and adds a matching `-maxrate`/`-bufsize` to the encoder options. Quality settings such as `-crf` still apply, so quiet days come out smaller than the target and only busy days get capped. Any `-maxrate`/`-bufsize` already in `ffmpeg_options` is replaced. Set `target_size_MB: 0` to turn the cap off. Hardware encoders (`h264_v4l2m2m`) are left alone.
+
+```yaml
+timelapse:
+  daily_timelapse:
+    target_size_MB: 20
+```
+
 ## Storage Management
 
 Storage limits are enforced in two passes when `global.storage_management.enabled` is true:
