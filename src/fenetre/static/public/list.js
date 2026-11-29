@@ -632,7 +632,13 @@ function applyMapTheme(isDark) {
     activeTileLayer = desiredLayer;
 }
 
-var markerCluster = L.markerClusterGroup();
+// Fall back to plain markers if the clustering plugin failed to load, so the
+// camera list still renders instead of the whole page stopping here.
+const markerClusteringAvailable = typeof L.markerClusterGroup === 'function';
+var markerCluster = markerClusteringAvailable ? L.markerClusterGroup() : L.layerGroup();
+if (!markerClusteringAvailable) {
+    console.warn('Leaflet.markercluster unavailable; showing unclustered markers.');
+}
 var circleLayerGroup = L.layerGroup();
 map.addLayer(markerCluster);
 map.addLayer(circleLayerGroup);
@@ -683,7 +689,7 @@ function focusCameraLayer(layer) {
     if (!layer) {
         return;
     }
-    if (layer instanceof L.Marker && markerCluster.hasLayer(layer)) {
+    if (markerClusteringAvailable && layer instanceof L.Marker && markerCluster.hasLayer(layer)) {
         markerCluster.zoomToShowLayer(layer, () => layer.openPopup());
         return;
     }

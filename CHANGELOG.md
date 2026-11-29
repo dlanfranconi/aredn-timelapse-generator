@@ -6,6 +6,13 @@ All notable changes to aredn-timelapse-server are documented in this file.
 
 ### Fixed
 
+- Public camera page rendering blank. The page loaded Leaflet and
+  Leaflet.markercluster from unpkg without a version, and
+  Leaflet.markercluster 2.0.0 (published 2026-11-25) is an ES module that
+  fails as a classic `<script>`, so `list.js` stopped before drawing any
+  cameras. Both libraries are now pinned (`leaflet@1.9.4`,
+  `leaflet.markercluster@1.5.3`), and the page falls back to unclustered
+  map markers if the clustering plugin is ever unavailable.
 - The archiver no longer re-encodes short days' daily timelapses forever.
   It used to count a timelapse as present only if it was over 1 MiB, so a
   day with few photos (a camera that was offline most of the day) produced
