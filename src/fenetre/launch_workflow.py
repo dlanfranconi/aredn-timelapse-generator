@@ -711,6 +711,9 @@ def _render_template(value: Any, context: Dict[str, Any]) -> Any:
 
 SETUP_ACTION_KINDS = {"pause_tour", "image_profile", "goto_preset", "record_start"}
 LATE_ACTION_GRACE_S = 3600
+# Pulling SD-card recordings over the mesh is slow and runs one camera at a
+# time, so later downloads can start well after their due time.
+DOWNLOAD_ACTION_GRACE_S = 6 * 3600
 MAX_ACTION_ATTEMPTS = 3
 
 
@@ -733,6 +736,8 @@ def _camera_plan_actions(
         # still matter a while later.
         if kind in SETUP_ACTION_KINDS:
             expires_ts = window_end_ts
+        elif kind == "download_recording":
+            expires_ts = due_ts + DOWNLOAD_ACTION_GRACE_S
         else:
             expires_ts = due_ts + LATE_ACTION_GRACE_S
         action = {
@@ -1526,22 +1531,32 @@ def _reolink_download_files(
             os.makedirs(directory, exist_ok=True)
         params = _reolink_request_params(context, record, command)
         params.update({"source": source, "output": os.path.basename(output_path)})
-        response = requests.request(
+        read_timeout = float(
+            record.get("download_timeout_s") or record.get("timeout_s") or 120
+        )
+        tmp_path = f"{output_path}.download-tmp"
+        size = 0
+        # Stream to disk: continuous SD recordings can be hundreds of MB.
+        with requests.request(
             "GET",
             _reolink_api_url(context, record),
             params=params,
-            timeout=float(
-                record.get("download_timeout_s") or record.get("timeout_s") or 120
-            ),
-        )
-        response.raise_for_status()
-        with open(output_path, "wb") as output_file:
-            output_file.write(response.content)
+            timeout=(20, read_timeout),
+            stream=True,
+        ) as response:
+            response.raise_for_status()
+            with open(tmp_path, "wb") as output_file:
+                for chunk in response.iter_content(chunk_size=256 * 1024):
+                    if chunk:
+                        output_file.write(chunk)
+                        size += len(chunk)
+        os.replace(tmp_path, output_path)
+        finalize_recording(output_path)
         downloaded.append(
             {
                 "source": source,
                 "download_path": output_path,
-                "bytes": len(response.content),
+                "bytes": size,
                 "url": _sanitize_url_for_logs(
                     f"{_reolink_api_url(context, record)}?{urlencode(params)}"
                 ),

@@ -33,6 +33,15 @@ class FakeResponse:
     def raise_for_status(self):
         return None
 
+    def iter_content(self, chunk_size=1):
+        yield self.content
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
 
 def sample_config(state_file=None):
     return {

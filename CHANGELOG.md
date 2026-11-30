@@ -17,6 +17,10 @@ All notable changes to aredn-timelapse-server are documented in this file.
   A recorder whose file stops growing for 45 s is restarted too (on a
   congested mesh link the RTSP session can stay open with no video
   arriving), and restart parts that never got any video are removed.
+- Reolink SD-card downloads are streamed to disk (they were held in memory,
+  which a long continuous recording could push past the container limit),
+  remuxed to faststart MP4, and stay due for 6 h after the launch window
+  instead of 1 h so slow one-at-a-time pulls over the mesh don't expire.
 - Launch actions could fire up to `refresh_interval_s` late (15 min on
   the production config), so a recording meant to start 60 s before
   launch could miss it. Due actions are now checked every 15 s; the

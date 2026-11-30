@@ -147,6 +147,19 @@ class ActionTimingTest(unittest.TestCase):
         # camera for a launch that already happened.
         self.assertEqual(due_launch_actions(self.config, now=at(15, 0)), [])
 
+    def test_sd_card_download_stays_due_for_hours(self):
+        plan = self.config["global"]["launch_workflow"]["plans"]["vandenberg"]
+        plan["cameras"]["cam1"] = {
+            "record": {"vendor": "reolink", "manual_record": False}
+        }
+        at = lambda h, m: datetime(2026, 7, 21, h, m, tzinfo=timezone.utc)
+        # Window ends 12:02; a slow pull of other cameras can delay this one.
+        self.assertEqual(
+            [a["kind"] for a in due_launch_actions(self.config, now=at(15, 0))],
+            ["download_recording"],
+        )
+        self.assertEqual(due_launch_actions(self.config, now=at(19, 0)), [])
+
     def test_failing_action_gives_up_after_three_attempts(self):
         now = datetime(2026, 7, 21, 12, 0, tzinfo=timezone.utc)
         with patch.object(
