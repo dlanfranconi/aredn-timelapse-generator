@@ -2,6 +2,30 @@
 
 All notable changes to aredn-timelapse-server are documented in this file.
 
+## [2.2.2] - 2026-11-29
+
+### Fixed
+- Low-res launch recordings could stop partway through in Chrome
+  ("could not be played"): over a lossy link the camera's sub stream can
+  carry truncated keyframes that Chrome's decoder rejects. Finished
+  recordings at 720p or below are now re-encoded (`record.reencode`,
+  default `auto`; `always`/`never` to override), which takes seconds at
+  that size; larger streams are only remuxed.
+
+### Changed
+- Launch recording links carry `?v=<modified time>` and unversioned launch
+  files are sent `no-cache`, so a CDN in front of the site (Cloudflare
+  caches MP4s for hours by default) doesn't keep serving a copy from before
+  the recording was merged or re-encoded.
+- A launch recording that was restarted is joined back into one file per
+  camera, and multi-file Reolink SD downloads into one `-sd.mp4` file.
+- Past Launches: pick a launch from a dropdown; each launch shows its name
+  and launch time (saved as `launch.json` next to the recordings) instead
+  of the schedule ID; each camera lists short "Low-res recording" /
+  "High-res recording" links.
+- The day/night button shows the mode it switches to: a moon in day mode,
+  a sun in night mode.
+
 ## [2.2.1] - 2026-11-29
 
 ### Fixed

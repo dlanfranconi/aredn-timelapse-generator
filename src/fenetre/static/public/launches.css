@@ -276,6 +276,57 @@ body {
     overflow-wrap: anywhere;
 }
 
+.past-launch-picker {
+    display: grid;
+    gap: 6px;
+    min-width: 0;
+}
+
+.past-launch-picker span {
+    font-weight: bold;
+}
+
+.past-launch-picker select {
+    font: inherit;
+    min-width: 0;
+    text-overflow: ellipsis;
+    width: 100%;
+    min-height: 40px;
+    padding: 6px 8px;
+}
+
+.launch-recording-card {
+    gap: 6px;
+}
+
+.launch-recording-camera {
+    color: #111;
+    font-size: 1rem;
+}
+
+.launch-recording-links {
+    align-items: baseline;
+    display: grid;
+    gap: 6px 10px;
+    grid-template-columns: auto 1fr;
+}
+
+.launch-recording-links .launch-recording-link {
+    /* Comfortable tap target on phones. */
+    display: inline-block;
+    padding: 4px 0;
+}
+
+body.dark-mode .launch-recording-camera {
+    color: #f2f2f2;
+}
+
+body.dark-mode .past-launch-picker select {
+    background: #242424;
+    border: 1px solid #555;
+    color: #e0e0e0;
+}
+
 body.dark-mode {
     background: #121212;
     color: #e0e0e0;

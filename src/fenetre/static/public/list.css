@@ -114,13 +114,15 @@ body.dark-mode .marker-cluster-large div {
     color: currentColor;
 }
 
+/* The theme button shows the mode it switches to: a moon in day mode,
+   a sun in night mode. */
 #map-toggle .icon-list,
-#theme-toggle .icon-moon {
+#theme-toggle .icon-sun {
     display: none;
 }
 
 #map-toggle .icon-map,
-#theme-toggle .icon-sun {
+#theme-toggle .icon-moon {
     display: block;
 }
 
@@ -132,11 +134,11 @@ body.dark-mode .marker-cluster-large div {
     display: block;
 }
 
-#theme-toggle.dark-mode-active .icon-sun {
+#theme-toggle.dark-mode-active .icon-moon {
     display: none;
 }
 
-#theme-toggle.dark-mode-active .icon-moon {
+#theme-toggle.dark-mode-active .icon-sun {
     display: block;
 }
 

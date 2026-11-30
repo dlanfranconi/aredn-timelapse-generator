@@ -320,35 +320,61 @@
         `;
     }
 
-    function recordingPlayerUrl(recording, launchId) {
-        const title = [recording.camera, launchId].filter(Boolean).join(' - ') || 'Launch recording';
+    let selectedPastLaunchId = '';
+
+    function pastLaunchTitle(launch) {
+        return launch.name || launch.id || 'Launch';
+    }
+
+    function pastLaunchTime(launch) {
+        return launch.launch_time_utc || launch.modified_at || (launch.mtime ? launch.mtime * 1000 : '');
+    }
+
+    function recordingPlayerUrl(recording, launch) {
+        const title = [recording.camera, pastLaunchTitle(launch)].filter(Boolean).join(' - ') || 'Launch recording';
         const params = new URLSearchParams({ src: recording.url || '', title });
         return `timelapse.html?${params.toString()}`;
     }
 
-    function renderRecording(recording, launchId) {
+    function renderCameraRecordings(camera, recordings, launch) {
+        const links = [];
+        for (const [quality, label] of [['low', 'Low-res recording'], ['high', 'High-res recording']]) {
+            const matching = recordings.filter(recording => (recording.quality || 'low') === quality);
+            matching.forEach((recording, index) => {
+                const text = matching.length > 1 ? `${label} (${index + 1})` : label;
+                links.push(`
+                    <a class="launch-recording-link" href="${escapeHtml(recordingPlayerUrl(recording, launch))}">${escapeHtml(text)}</a>
+                    <span class="launch-recording-size">${escapeHtml(formatBytes(recording.bytes))}</span>
+                `);
+            });
+        }
         return `
-            <div class="launch-camera-card">
-                <strong>${escapeHtml(recording.camera || 'Camera')}</strong>
-                <a class="launch-recording-link" href="${escapeHtml(recordingPlayerUrl(recording, launchId))}">${escapeHtml(recording.filename || 'recording')}</a>
-                <span>${escapeHtml(formatBytes(recording.bytes))}</span>
-                <small>${escapeHtml(formatLaunchTime(recording.modified_at))}</small>
+            <div class="launch-camera-card launch-recording-card">
+                <strong class="launch-recording-camera">${escapeHtml(camera)}</strong>
+                <div class="launch-recording-links">${links.join('')}</div>
             </div>
         `;
     }
 
     function renderPastLaunch(launch) {
         const recordings = Array.isArray(launch.recordings) ? launch.recordings : [];
-        const count = Number(launch.recording_count || recordings.length || 0);
-        const detail = `${count} recording${count === 1 ? '' : 's'} | ${formatBytes(launch.bytes)}`;
+        const byCamera = new Map();
+        for (const recording of recordings) {
+            const camera = recording.camera || 'Camera';
+            if (!byCamera.has(camera)) byCamera.set(camera, []);
+            byCamera.get(camera).push(recording);
+        }
+        const cameras = [...byCamera.keys()].sort((a, b) => a.localeCompare(b));
+        const meta = [launch.provider, launch.location].filter(Boolean).join(' - ');
+        const detail = `${cameras.length} camera${cameras.length === 1 ? '' : 's'} | ${formatBytes(launch.bytes)}`;
         return `
             <article class="launch-event-card">
                 <div class="launch-event-header">
-                    <h3>${escapeHtml(launch.id || 'Launch')}</h3>
-                    <div class="launch-time">${escapeHtml(formatLaunchTime(launch.modified_at || (launch.mtime ? launch.mtime * 1000 : '')))}</div>
+                    <h3>${escapeHtml(pastLaunchTitle(launch))}</h3>
+                    <div class="launch-time">${escapeHtml(formatLaunchTime(pastLaunchTime(launch)))}</div>
                 </div>
-                <div class="launch-meta">${escapeHtml(detail)}</div>
-                <div class="launch-camera-grid">${recordings.map(recording => renderRecording(recording, launch.id)).join('')}</div>
+                <div class="launch-meta">${escapeHtml([meta, detail].filter(Boolean).join(' | '))}</div>
+                <div class="launch-camera-grid">${cameras.map(camera => renderCameraRecordings(camera, byCamera.get(camera), launch)).join('')}</div>
             </article>
         `;
     }
@@ -380,7 +406,27 @@
             pastDashboard.innerHTML = '<div class="launch-empty">No past launch recordings found.</div>';
             return;
         }
-        pastDashboard.innerHTML = launches.map(renderPastLaunch).join('');
+        if (!launches.some(launch => launch.id === selectedPastLaunchId)) {
+            selectedPastLaunchId = launches[0].id;
+        }
+        const options = launches.map(launch => {
+            const when = formatLaunchTime(pastLaunchTime(launch));
+            const label = [pastLaunchTitle(launch), when].filter(Boolean).join(' - ');
+            const selected = launch.id === selectedPastLaunchId ? ' selected' : '';
+            return `<option value="${escapeHtml(launch.id)}"${selected}>${escapeHtml(label)}</option>`;
+        }).join('');
+        const selectedLaunch = launches.find(launch => launch.id === selectedPastLaunchId);
+        pastDashboard.innerHTML = `
+            <label class="past-launch-picker">
+                <span>Launch</span>
+                <select id="past-launch-select">${options}</select>
+            </label>
+            ${renderPastLaunch(selectedLaunch)}
+        `;
+        document.getElementById('past-launch-select').addEventListener('change', event => {
+            selectedPastLaunchId = event.target.value;
+            renderPastDashboard(data);
+        });
     }
 
     function handleUnauthorizedLaunchResponse() {
