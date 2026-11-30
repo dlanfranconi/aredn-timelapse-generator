@@ -1212,6 +1212,59 @@ def _default_launch_download_path(
     return os.path.join(work_dir, "launches", launch_id, f"{launch_id}-{camera_id}.mp4")
 
 
+LAUNCH_METADATA_FILENAME = "launch.json"
+LAUNCH_METADATA_FIELDS = (
+    "id",
+    "name",
+    "provider",
+    "location",
+    "pad",
+    "launch_time_utc",
+)
+
+
+def write_launch_metadata(config: Dict[str, Any], event: Dict[str, Any]) -> str | None:
+    """Save the launch's name and time next to its recordings, so Past
+    Launches can show "Falcon 9 | USSF-380" rather than the schedule ID."""
+    work_dir = str((config.get("global") or {}).get("work_dir") or "")
+    if not work_dir or not isinstance(event, dict):
+        return None
+    launch_id = _slug(str(event.get("id") or event.get("name") or "launch"))
+    directory = os.path.join(work_dir, "launches", launch_id)
+    path = os.path.join(directory, LAUNCH_METADATA_FILENAME)
+    metadata = {key: event.get(key) for key in LAUNCH_METADATA_FIELDS if event.get(key)}
+    metadata["id"] = launch_id
+    try:
+        with open(path) as existing_file:
+            if json.load(existing_file) == metadata:
+                return path
+    except (OSError, ValueError):
+        pass
+    os.makedirs(directory, exist_ok=True)
+    tmp_path = f"{path}.tmp"
+    with open(tmp_path, "w") as metadata_file:
+        json.dump(metadata, metadata_file, indent=2)
+    os.replace(tmp_path, path)
+    return path
+
+
+def _read_launch_metadata(directory: str) -> Dict[str, Any]:
+    try:
+        with open(os.path.join(directory, LAUNCH_METADATA_FILENAME)) as metadata_file:
+            data = json.load(metadata_file)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _recording_quality(launch_id: str, filename: str, camera_name: str) -> str:
+    """'high' for SD-card copies (…-sd.mp4), 'low' for live sub-stream ones."""
+    stem = os.path.splitext(filename)[0].casefold()
+    prefix = f"{_slug(launch_id)}-{_slug(camera_name)}".casefold()
+    suffix = stem[len(prefix) :] if stem.startswith(prefix) else stem
+    return "high" if re.search(r"(^|-)sd(-|$)", suffix) else "low"
+
+
 def _launch_file_url(work_dir: str, path: str) -> str:
     rel_path = os.path.relpath(path, work_dir)
     return "/" + "/".join(quote(part) for part in rel_path.split(os.sep))
@@ -1312,11 +1365,13 @@ def list_past_launch_recordings(
                 stat = os.stat(path)
                 if stat.st_size <= 0:
                     continue
+                camera = _camera_name_for_recording(
+                    entry.name, filename, camera_slug_map
+                )
                 recordings.append(
                     {
-                        "camera": _camera_name_for_recording(
-                            entry.name, filename, camera_slug_map
-                        ),
+                        "camera": camera,
+                        "quality": _recording_quality(entry.name, filename, camera),
                         "filename": filename,
                         "url": _launch_file_url(work_dir, path),
                         "bytes": stat.st_size,
@@ -1329,9 +1384,14 @@ def list_past_launch_recordings(
         if recordings:
             recordings.sort(key=lambda item: item["mtime"], reverse=True)
             launch_mtime = max(item["mtime"] for item in recordings)
+            metadata = _read_launch_metadata(entry.path)
             launch_items.append(
                 {
                     "id": entry.name,
+                    "name": str(metadata.get("name") or ""),
+                    "provider": str(metadata.get("provider") or ""),
+                    "location": str(metadata.get("location") or ""),
+                    "launch_time_utc": str(metadata.get("launch_time_utc") or ""),
                     "recordings": recordings,
                     "mtime": launch_mtime,
                     "modified_at": datetime.fromtimestamp(
@@ -1341,7 +1401,12 @@ def list_past_launch_recordings(
                     "bytes": sum(int(item["bytes"]) for item in recordings),
                 }
             )
-    launch_items.sort(key=lambda item: item["mtime"], reverse=True)
+
+    def launch_sort_key(item):
+        launch_time = _parse_datetime(item.get("launch_time_utc"))
+        return launch_time.timestamp() if launch_time else float(item["mtime"])
+
+    launch_items.sort(key=launch_sort_key, reverse=True)
     result["launches"] = launch_items[: max(1, int(limit or 100))]
     return result
 
@@ -1564,7 +1629,12 @@ def _reolink_download_files(
                         output_file.write(chunk)
                         size += len(chunk)
         os.replace(tmp_path, output_path)
-        finalize_recording(output_path)
+        if len(files) <= 1:
+            finalize_recording(output_path)
+        else:
+            # Hidden from Past Launches until joined into one file below.
+            with _finalizing_lock:
+                _finalizing_paths.add(os.path.abspath(output_path))
         downloaded.append(
             {
                 "source": source,
@@ -1575,6 +1645,25 @@ def _reolink_download_files(
                 ),
             }
         )
+    if len(downloaded) > 1:
+        pieces = [item["download_path"] for item in downloaded]
+        try:
+            with _finalize_serial_lock:
+                combined = combine_recordings(pieces, download_path, reencode=False)
+        finally:
+            with _finalizing_lock:
+                _finalizing_paths.difference_update(
+                    os.path.abspath(path) for path in pieces
+                )
+        if combined:
+            downloaded = [
+                {
+                    "source": ", ".join(item["source"] for item in downloaded),
+                    "download_path": download_path,
+                    "bytes": _file_size(download_path),
+                    "pieces": len(pieces),
+                }
+            ]
     return downloaded
 
 
@@ -1910,6 +1999,175 @@ def finalize_recording(path: str) -> bool:
     return False
 
 
+# Low-res launch recordings are re-encoded when they finish: over a lossy
+# mesh the camera's stream can carry truncated frames that ffmpeg conceals
+# but Chrome's decoder rejects, which stops playback partway through. At
+# sub-stream sizes this is cheap; full-resolution streams are only remuxed.
+LOW_RES_REENCODE_MAX_HEIGHT = 720
+_finalize_serial_lock = threading.Lock()
+
+
+def _probe_video_height(path: str) -> int | None:
+    try:
+        completed = subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=height",
+                "-of",
+                "csv=p=0",
+                path,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        return int((completed.stdout or "").strip().splitlines()[0])
+    except Exception:
+        return None
+
+
+def _should_reencode(record: Dict[str, Any], path: str) -> bool:
+    mode = str((record or {}).get("reencode", "auto")).strip().lower()
+    if mode in {"true", "1", "yes", "always"}:
+        return True
+    if mode in {"false", "0", "no", "never"}:
+        return False
+    height = _probe_video_height(path)
+    return height is not None and height <= LOW_RES_REENCODE_MAX_HEIGHT
+
+
+def combine_recordings(paths: list[str], output_path: str, reencode: bool) -> bool:
+    """Join recording pieces (restart parts or SD-card chunks) into one
+    faststart MP4 at output_path, re-encoding the video when asked.
+
+    The pieces are removed on success; on failure they are left in place.
+    """
+    inputs = [
+        path
+        for path in paths
+        if path
+        and os.path.isfile(path)
+        and _file_size(path) >= LOCAL_RTSP_MIN_PART_BYTES
+    ]
+    if not inputs:
+        return False
+    tmp_path = f"{output_path}.combine-tmp"
+    list_path = f"{output_path}.combine-list.txt"
+    command = [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-fflags",
+        "+genpts+discardcorrupt",
+        "-err_detect",
+        "ignore_err",
+    ]
+    if len(inputs) > 1:
+        with open(list_path, "w") as list_file:
+            for path in inputs:
+                escaped = os.path.abspath(path).replace("'", "'\\''")
+                list_file.write(f"file '{escaped}'\n")
+        command += ["-f", "concat", "-safe", "0", "-i", list_path]
+    else:
+        command += ["-i", inputs[0]]
+    command += ["-map", "0:v:0", "-map", "0:a:0?"]
+    if reencode:
+        command += [
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "23",
+            "-pix_fmt",
+            "yuv420p",
+            "-threads",
+            "2",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "96k",
+        ]
+    else:
+        command += ["-c", "copy"]
+    command += ["-movflags", "+faststart", "-f", "mp4", "-y", tmp_path]
+    try:
+        completed = subprocess.run(
+            command, capture_output=True, text=True, timeout=3 * 3600
+        )
+        if (
+            completed.returncode == 0
+            and os.path.isfile(tmp_path)
+            and os.path.getsize(tmp_path) > 0
+        ):
+            os.replace(tmp_path, output_path)
+            for path in inputs:
+                if os.path.abspath(path) != os.path.abspath(output_path):
+                    try:
+                        os.remove(path)
+                    except OSError:
+                        pass
+            return True
+        logger.warning(
+            "Could not combine recordings into %s: %s",
+            output_path,
+            (completed.stderr or "").strip()[-300:],
+        )
+    except Exception as exc:
+        logger.warning("Could not combine recordings into %s: %s", output_path, exc)
+    finally:
+        for leftover in (tmp_path, list_path):
+            if os.path.exists(leftover):
+                os.remove(leftover)
+    return False
+
+
+def finalize_recording_set(
+    paths: list[str], output_path: str, record: Dict[str, Any] | None = None
+) -> bool:
+    """Turn a finished launch recording (one or more parts) into a single
+    browser-friendly MP4 at output_path."""
+    inputs = [path for path in paths if _file_size(path) >= LOCAL_RTSP_MIN_PART_BYTES]
+    if not inputs:
+        return False
+    with _finalize_serial_lock:
+        reencode = _should_reencode(record or {}, inputs[0])
+        if len(inputs) == 1 and not reencode:
+            ok = finalize_recording(inputs[0])
+            if ok and os.path.abspath(inputs[0]) != os.path.abspath(output_path):
+                os.replace(inputs[0], output_path)
+            return ok
+        if combine_recordings(inputs, output_path, reencode):
+            return True
+        # Fall back to remuxing each piece so they at least play.
+        for path in inputs:
+            finalize_recording(path)
+        return False
+
+
+def _finalize_recording_set_in_background(
+    paths: list[str], output_path: str, record: Dict[str, Any] | None
+) -> None:
+    tracked = {os.path.abspath(path) for path in paths} | {os.path.abspath(output_path)}
+
+    def run():
+        try:
+            finalize_recording_set(paths, output_path, record)
+        finally:
+            with _finalizing_lock:
+                _finalizing_paths.difference_update(tracked)
+
+    with _finalizing_lock:
+        _finalizing_paths.update(tracked)
+    threading.Thread(target=run, name="finalize-recordings", daemon=True).start()
+
+
 def _finalize_recordings_in_background(paths: list[str]) -> None:
     def run():
         for path in paths:
@@ -2133,8 +2391,10 @@ def _execute_local_rtsp_record_action(
             paths = kept
         result["parts"] = len(paths)
         if process:
-            _finalize_recordings_in_background(
-                [path for path in paths if _file_size(path) > 0]
+            _finalize_recording_set_in_background(
+                [path for path in paths if _file_size(path) > 0],
+                (recorder or {}).get("base_path") or output_path,
+                record,
             )
         result["bytes"] = sum(_file_size(path) for path in paths)
         result["url"] = (
@@ -2256,6 +2516,11 @@ def execute_launch_action(
     )
 
     kind = action["kind"]
+    if not dry_run and kind in {"record_start", "record_stop", "download_recording"}:
+        try:
+            write_launch_metadata(config, action["event"])
+        except Exception as exc:
+            logger.warning("Could not save launch metadata: %s", exc)
     if kind == "pause_tour":
         if dry_run:
             return {
