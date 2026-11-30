@@ -2,6 +2,17 @@
 
 All notable changes to aredn-timelapse-server are documented in this file.
 
+## [2.2.1] - 2026-11-29
+
+### Fixed
+- Launch recordings and timelapse MP4s stopped playing after a couple of
+  minutes ("cannot be played"): the server ignored HTTP `Range` requests,
+  which browsers use to stream and seek video. It now answers with
+  `206 Partial Content` and advertises `Accept-Ranges: bytes`.
+- Past Launches hid SD-card downloads (`-sd-01.mp4`, ...) and restarted
+  recorder parts (`-part2.mp4`, ...): their filenames weren't mapped back
+  to a camera, so the visibility check treated them as an unknown camera.
+
 ## [2.2.0] - 2026-11-29
 
 ### Fixed
