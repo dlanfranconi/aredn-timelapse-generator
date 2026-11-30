@@ -1649,6 +1649,68 @@ def canonical_request_path(path: str) -> str:
 
 
 class FenetreHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
+    # Byte-range support: browsers stream and seek <video> with Range
+    # requests, and without 206 responses playback of a long launch
+    # recording or timelapse stops once the first buffered chunk runs out.
+    _RANGE_PATTERN = re.compile(r"bytes=(\d*)-(\d*)")
+
+    def send_head(self):
+        path = self.translate_path(self.path)
+        is_file = os.path.isfile(path)
+        self._accept_ranges = is_file
+        self._range_remaining = None
+        range_header = (self.headers.get("Range") or "").strip()
+        match = self._RANGE_PATTERN.fullmatch(range_header) if is_file else None
+        if not match or not (match.group(1) or match.group(2)):
+            # No range, multiple ranges, or not a plain file: full response.
+            return super().send_head()
+        size = os.path.getsize(path)
+        if match.group(1):
+            start = int(match.group(1))
+            end = int(match.group(2)) if match.group(2) else size - 1
+        else:
+            start = max(0, size - int(match.group(2)))
+            end = size - 1
+        end = min(end, size - 1)
+        if start >= size or start > end:
+            self.send_response(416)
+            self.send_header("Content-Range", f"bytes */{size}")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return None
+        try:
+            f = open(path, "rb")
+        except OSError:
+            self.send_error(404, "File not found")
+            return None
+        try:
+            f.seek(start)
+            self.send_response(206)
+            self.send_header("Content-type", self.guess_type(path))
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            self.send_header("Content-Length", str(end - start + 1))
+            self.send_header(
+                "Last-Modified", self.date_time_string(os.fstat(f.fileno()).st_mtime)
+            )
+            self.end_headers()
+        except Exception:
+            f.close()
+            raise
+        self._range_remaining = end - start + 1
+        return f
+
+    def copyfile(self, source, outputfile):
+        remaining = getattr(self, "_range_remaining", None)
+        if remaining is None:
+            return super().copyfile(source, outputfile)
+        self._range_remaining = None
+        while remaining > 0:
+            chunk = source.read(min(256 * 1024, remaining))
+            if not chunk:
+                break
+            outputfile.write(chunk)
+            remaining -= len(chunk)
+
     def _cache_control_header(self):
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/")
@@ -2801,6 +2863,9 @@ window.location.replace({json.dumps(next_url)});
         cache_control = self._cache_control_header()
         if cache_control:
             self.send_header("Cache-Control", cache_control)
+        if getattr(self, "_accept_ranges", False):
+            self.send_header("Accept-Ranges", "bytes")
+            self._accept_ranges = False
         if server_config.get("allow_cors"):
             allow_origin = _cors_allow_origin_for_request(
                 self.headers.get("Origin"), server_config

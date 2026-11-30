@@ -1226,6 +1226,13 @@ def _camera_name_for_recording(
     prefix = f"{launch_slug}-"
     if camera_slug.startswith(prefix):
         camera_slug = camera_slug[len(prefix) :]
+    # Files carry suffixes after the camera name (-01 for multi-file SD
+    # downloads, -sd, -part2 for restarted recorders), so match the longest
+    # configured camera the remainder starts with.
+    folded = camera_slug.casefold()
+    for known in sorted(camera_slug_map, key=len, reverse=True):
+        if folded == known or folded.startswith(f"{known}-"):
+            return camera_slug_map[known]
     camera_slug = re.sub(r"-\d{2}$", "", camera_slug)
     return camera_slug_map.get(camera_slug.casefold(), camera_slug)
 
