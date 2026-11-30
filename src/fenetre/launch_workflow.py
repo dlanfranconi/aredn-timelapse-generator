@@ -1373,7 +1373,11 @@ def list_past_launch_recordings(
                         "camera": camera,
                         "quality": _recording_quality(entry.name, filename, camera),
                         "filename": filename,
-                        "url": _launch_file_url(work_dir, path),
+                        # Versioned by mtime: recordings are rewritten after
+                        # the window (merged/re-encoded), and a CDN in front
+                        # of the site must not keep serving the old copy.
+                        "url": f"{_launch_file_url(work_dir, path)}"
+                        f"?v={int(stat.st_mtime)}",
                         "bytes": stat.st_size,
                         "mtime": int(stat.st_mtime),
                         "modified_at": datetime.fromtimestamp(

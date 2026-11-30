@@ -1725,6 +1725,10 @@ class FenetreHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
             return "no-cache, must-revalidate"
         if path.endswith((".html", ".htm")) or basename == "":
             return "no-cache, must-revalidate"
+        if path.startswith("/launches/"):
+            # Unversioned launch files can still be rewritten (merged or
+            # re-encoded after the window); don't let a CDN pin a stale copy.
+            return "no-cache, must-revalidate"
         return None
 
     def _send_json(self, status_code, payload, extra_headers=None):

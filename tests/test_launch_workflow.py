@@ -177,7 +177,9 @@ class LaunchWorkflowTestCase(unittest.TestCase):
         self.assertEqual(history["launches"][0]["recording_count"], 1)
         recording = history["launches"][0]["recordings"][0]
         self.assertEqual(recording["camera"], "Cam One")
-        self.assertEqual(recording["url"], "/launches/falcon-9/falcon-9-cam-one.mp4")
+        self.assertRegex(
+            recording["url"], r"^/launches/falcon-9/falcon-9-cam-one\.mp4\?v=\d+$"
+        )
 
     def test_list_past_launch_recordings_excludes_in_progress_local_rtsp_file(self):
         _local_rtsp_recorders.clear()

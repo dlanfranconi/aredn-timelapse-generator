@@ -13,6 +13,10 @@ All notable changes to aredn-timelapse-server are documented in this file.
   that size; larger streams are only remuxed.
 
 ### Changed
+- Launch recording links carry `?v=<modified time>` and unversioned launch
+  files are sent `no-cache`, so a CDN in front of the site (Cloudflare
+  caches MP4s for hours by default) doesn't keep serving a copy from before
+  the recording was merged or re-encoded.
 - A launch recording that was restarted is joined back into one file per
   camera, and multi-file Reolink SD downloads into one `-sd.mp4` file.
 - Past Launches: pick a launch from a dropdown; each launch shows its name
