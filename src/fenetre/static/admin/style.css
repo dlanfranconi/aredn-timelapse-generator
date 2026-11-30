@@ -1597,3 +1597,463 @@ section.section-collapsed > .section-header > :not(h2) {
 section.section-collapsed > .section-header {
     margin-bottom: 0;
 }
+
+/* ===== Night mode (generated from the rules above by the night-mode generator; edit
+   the light rules above, not these. ===== */
+body.dark-mode {
+    background-color: #121212;
+    color: #e0e0e0;
+}
+
+body.dark-mode .container {
+    background-color: #1e1e1e;
+}
+
+body.dark-mode h1 {
+    color: #e0e0e0;
+}
+
+body.dark-mode .controls button:disabled {
+    background-color: #444;
+}
+
+body.dark-mode #statusMessage.success {
+    background-color: #1e3a26;
+    color: #9be3ae;
+    border: 1px solid #2e5a3a;
+}
+
+body.dark-mode #statusMessage.error {
+    background-color: #3d1f22;
+    color: #f1a7ae;
+    border: 1px solid #6a2e33;
+}
+
+body.dark-mode .quick-settings {
+    border: 1px solid #3a3a3a;
+    background-color: #242424;
+}
+
+body.dark-mode .quick-settings input,
+body.dark-mode .quick-settings select,
+body.dark-mode .quick-settings textarea {
+    border: 1px solid #4a4a4a;
+}
+
+body.dark-mode .launch-settings fieldset {
+    border: 1px solid #3a3a3a;
+    background: #1e1e1e;
+}
+
+body.dark-mode .launch-camera-card {
+    border: 1px solid #3a3a3a;
+    background: #1e1e1e;
+}
+
+body.dark-mode .launch-camera-record-note {
+    color: #c8c8c8;
+}
+
+body.dark-mode .launch-reolink-tools {
+    border: 1px solid #2a3a4f;
+    background: #1d2533;
+}
+
+body.dark-mode .launch-reolink-test-status {
+    color: #d0d6de;
+}
+
+body.dark-mode .launch-preview-list li {
+    border: 1px solid #3a3a3a;
+    background: #1e1e1e;
+}
+
+body.dark-mode .launch-preview-list small {
+    color: #b0b0b0;
+}
+
+body.dark-mode .launch-preview-badge {
+    background: #1d2b3c;
+    color: #8ec5ff;
+}
+
+body.dark-mode .launch-event-card {
+    border: 1px solid #3a3a3a;
+    background: #1e1e1e;
+}
+
+body.dark-mode .launch-dashboard-plan {
+    border-top: 1px solid #333;
+}
+
+body.dark-mode .launch-camera-pill {
+    border: 1px solid #3a3a3a;
+    background: #242424;
+}
+
+body.dark-mode .launch-camera-pill span,
+body.dark-mode .launch-camera-pill small,
+body.dark-mode .launch-event-card small {
+    color: #b0b0b0;
+}
+
+body.dark-mode .launch-empty {
+    color: #b0b0b0;
+}
+
+body.dark-mode .storage-badge {
+    background: #1d2b3c;
+    color: #8ec5ff;
+}
+
+body.dark-mode .storage-path {
+    color: #c8c8c8;
+}
+
+body.dark-mode .storage-camera-list li {
+    border: 1px solid #3a3a3a;
+    background: #1e1e1e;
+}
+
+body.dark-mode .storage-camera-list small {
+    color: #b0b0b0;
+}
+
+body.dark-mode .field-hint {
+    color: #c8c8c8;
+}
+
+body.dark-mode .media-location {
+    border-top: 1px solid #3a3a3a;
+}
+
+body.dark-mode .media-location-status {
+    color: #d0d6de;
+}
+
+body.dark-mode .media-location-status.error {
+    color: #ff8a9a;
+}
+
+body.dark-mode .media-location-status.success {
+    color: #7fd99a;
+}
+
+body.dark-mode .quick-settings button:disabled {
+    background-color: #444;
+}
+
+body.dark-mode .option-group {
+    border: 1px solid #3a3a3a;
+    background-color: #242424;
+}
+
+body.dark-mode .option-group input[type="text"],
+body.dark-mode .option-group input[type="password"],
+body.dark-mode .option-group input[type="number"],
+body.dark-mode .option-group select,
+body.dark-mode .camera-add-panel input[type="text"],
+body.dark-mode .camera-add-panel input[type="password"],
+body.dark-mode .camera-add-panel input[type="number"],
+body.dark-mode .camera-add-panel select,
+body.dark-mode .camera-add-panel textarea,
+body.dark-mode .user-form input,
+body.dark-mode .user-form select {
+    border: 1px solid #4a4a4a;
+}
+
+body.dark-mode .camera-access-table {
+    border: 1px solid #4a4a4a;
+    background: #1e1e1e;
+}
+
+body.dark-mode .camera-access-note {
+    color: #b0b0b0;
+}
+
+body.dark-mode .camera-order-empty {
+    color: #b0b0b0;
+}
+
+body.dark-mode .camera-order-row {
+    background: #1e1e1e;
+    border: 1px solid #3a3a3a;
+}
+
+body.dark-mode .camera-enabled-track::after {
+    background: #1e1e1e;
+}
+
+body.dark-mode .camera-enabled-text {
+    color: #c8c8c8;
+}
+
+body.dark-mode .camera-order-name small {
+    color: #b0b0b0;
+}
+
+body.dark-mode .quick-settings .camera-order-row .camera-order-handle {
+    border: 1px solid #4a4a4a;
+    background: #121212;
+    color: #c8c8c8;
+}
+
+body.dark-mode .quick-settings .camera-order-row .camera-order-handle:hover,
+body.dark-mode .quick-settings .camera-order-row .camera-order-handle:focus-visible {
+    background: #2c2c2c;
+    color: #e8e8e8;
+}
+
+body.dark-mode .camera-order-row.dragging {
+    background: #1d2b3c;
+}
+
+body.dark-mode .modal-card {
+    background: #1e1e1e;
+}
+
+body.dark-mode .modal-status.info {
+    background: #1d2b3c;
+    color: #9cc8f5;
+}
+
+body.dark-mode .modal-status.success {
+    background: #1e3a26;
+    color: #8ee0a6;
+}
+
+body.dark-mode .modal-status.error {
+    background: #3d1f22;
+    color: #f1a7ae;
+}
+
+body.dark-mode .user-list-item {
+    border: 1px solid #3a3a3a;
+    background: #242424;
+}
+
+body.dark-mode .camera-add-panel {
+    background: #1e1e1e;
+}
+
+body.dark-mode .camera-test-result img {
+    border: 1px solid #3a3a3a;
+}
+
+body.dark-mode #configFormContainer fieldset {
+    border: 1px solid #3a3a3a;
+    background: #1e1e1e;
+}
+
+body.dark-mode #configFormContainer legend {
+    color: #8ec5ff;
+}
+
+body.dark-mode #configFormContainer input[type="text"],
+body.dark-mode #configFormContainer input[type="password"],
+body.dark-mode #configFormContainer input[type="number"],
+body.dark-mode #configFormContainer textarea,
+body.dark-mode #configFormContainer select {
+    border: 1px solid #4a4a4a;
+}
+
+body.dark-mode #configFormContainer fieldset fieldset {
+    background-color: #242424;
+}
+
+body.dark-mode .array-item-controls {
+    border-top: 1px solid #333;
+}
+
+body.dark-mode .array-item > label {
+    color: #c8c8c8;
+}
+
+body.dark-mode .array-item > fieldset {
+    background-color: #242424;
+}
+
+body.dark-mode .type-selector-container {
+    background-color: #1d2b3c;
+}
+
+body.dark-mode .camera-source-group,
+body.dark-mode .camera-common-group {
+    background-color: #242424;
+}
+
+body.dark-mode .camera-source-group h4,
+body.dark-mode .camera-common-group h4 {
+    color: #8ec5ff;
+    border-bottom: 1px solid #333;
+}
+
+body.dark-mode .postprocessing-item {
+    background-color: #332d18;
+}
+
+body.dark-mode .postprocessing-item h5 {
+    color: #f0c75e;
+}
+
+body.dark-mode .visual-config-container fieldset {
+    border: 1px solid #3a3a3a;
+}
+
+body.dark-mode .visual-config-container legend {
+    color: #8ec5ff;
+}
+
+body.dark-mode #cropPreviewBox {
+    border: 1px solid #3a3a3a;
+    background-color: #242424;
+}
+
+body.dark-mode #visualStatusMessage.success {
+    background-color: #1e3a26;
+    color: #9be3ae;
+    border: 1px solid #2e5a3a;
+}
+
+body.dark-mode #visualStatusMessage.error {
+    background-color: #3d1f22;
+    color: #f1a7ae;
+    border: 1px solid #6a2e33;
+}
+
+body.dark-mode #visualStatusMessage.info {
+    background-color: #16343a;
+    color: #8fd3e0;
+    border: 1px solid #2a5a63;
+}
+
+body.dark-mode .info-box {
+    background-color: #1d2533;
+}
+
+body.dark-mode .top-controls {
+    border-bottom: 1px solid #333;
+}
+
+body.dark-mode .coordinate-inputs {
+    background-color: #242424;
+}
+
+body.dark-mode #imageWrapper {
+    border: 1px solid #4a4a4a;
+}
+
+body.dark-mode .natural-coords-display {
+    color: #c8c8c8;
+}
+
+body.dark-mode .slider-value {
+    color: #b0b0b0;
+}
+
+body.dark-mode .image-section h3 {
+    color: #e0e0e0;
+}
+
+body.dark-mode #croppedPreviewImageContainer {
+    border: 1px solid #333;
+    background-color: #242424;
+}
+
+body.dark-mode .preview-placeholder {
+    background-color: #242424;
+    border: 2px dashed #4a4a4a;
+    color: #b0b0b0;
+}
+
+body.dark-mode .camera-state-tag.maintenance {
+    color: #f0c75e;
+    background-color: #3a3218;
+    border: 1px solid #7a6526;
+}
+
+body.dark-mode .camera-state-tag.disabled {
+    color: #c8c8c8;
+    background-color: #2c2c2c;
+    border: 1px solid #4a4a4a;
+}
+
+body.dark-mode .system-updated {
+    color: #b0b0b0;
+}
+
+body.dark-mode .system-card {
+    border: 1px solid #3a3a3a;
+    background: #1e1e1e;
+}
+
+body.dark-mode .system-card small {
+    color: #b0b0b0;
+}
+
+body.dark-mode .system-label {
+    color: #c8c8c8;
+}
+
+body.dark-mode .system-alert {
+    color: #ff8a95;
+}
+
+body.dark-mode .system-meter {
+    background: #3a3a3a;
+}
+
+body.dark-mode .system-facts span {
+    color: #c8c8c8;
+}
+
+body.dark-mode .system-processes summary {
+    color: #8ec5ff;
+}
+
+body.dark-mode .storage-as-of {
+    color: #b0b0b0;
+}
+
+body.dark-mode {
+    color-scheme: dark;
+}
+
+body.dark-mode input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+body.dark-mode select,
+body.dark-mode textarea {
+    background-color: #242424;
+    border-color: #4a4a4a;
+    color: #e0e0e0;
+}
+
+body.dark-mode a {
+    color: #8ec5ff;
+}
+
+body.dark-mode button:disabled {
+    background-color: #3a3a3a;
+    color: #888;
+}
+
+.admin-theme-toggle {
+    align-items: center;
+    display: inline-flex;
+    justify-content: center;
+    min-width: 40px;
+}
+
+.admin-theme-toggle svg {
+    height: 16px;
+    width: 16px;
+}
+
+/* Shows the mode it switches to: a moon in day mode, a sun in night mode. */
+.admin-theme-toggle .icon-sun,
+body.dark-mode .admin-theme-toggle .icon-moon {
+    display: none;
+}
+
+body.dark-mode .admin-theme-toggle .icon-sun {
+    display: block;
+}

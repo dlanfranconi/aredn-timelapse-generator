@@ -276,6 +276,27 @@ body {
     overflow-wrap: anywhere;
 }
 
+#theme-toggle {
+    align-items: center;
+    display: inline-flex;
+    justify-content: center;
+}
+
+#theme-toggle .icon {
+    height: 20px;
+    width: 20px;
+}
+
+/* Shows the mode it switches to: a moon in day mode, a sun in night mode. */
+#theme-toggle .icon-sun,
+body.dark-mode #theme-toggle .icon-moon {
+    display: none;
+}
+
+body.dark-mode #theme-toggle .icon-sun {
+    display: block;
+}
+
 .past-launch-picker {
     display: grid;
     gap: 6px;

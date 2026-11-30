@@ -2,6 +2,16 @@
 
 All notable changes to aredn-timelapse-server are documented in this file.
 
+## [2.2.3] - 2026-11-30
+
+### Added
+- Day/night button on the Launch Dashboard and on the admin pages
+  (configuration, launch dashboard, visual crop tool), matching the camera
+  page: it shows the mode it switches to and remembers the choice. The
+  admin pages get a night theme; it's generated from the light rules in
+  `static/admin/style.css`, so edit those rules rather than the generated
+  block at the end of the file.
+
 ## [2.2.2] - 2026-11-29
 
 ### Fixed

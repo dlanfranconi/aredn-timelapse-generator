@@ -35,9 +35,27 @@
     let siteIsPublic = true;
     let deploymentName = 'Fenetre';
 
-    if (localStorage.getItem('theme') === 'dark') {
+    // Same theme handling as the camera page: follow the saved choice, or
+    // the device's setting when nothing was saved.
+    const themeToggle = document.getElementById('theme-toggle');
+    const storedTheme = localStorage.getItem('theme');
+    const prefersDarkMode = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    if (storedTheme === 'dark' || (storedTheme === null && prefersDarkMode)) {
         body.classList.add('dark-mode');
     }
+
+    function syncThemeToggle() {
+        const label = body.classList.contains('dark-mode') ? 'Switch to day mode' : 'Switch to night mode';
+        themeToggle.setAttribute('aria-label', label);
+        themeToggle.title = label;
+    }
+
+    syncThemeToggle();
+    themeToggle.addEventListener('click', () => {
+        body.classList.toggle('dark-mode');
+        localStorage.setItem('theme', body.classList.contains('dark-mode') ? 'dark' : 'light');
+        syncThemeToggle();
+    });
 
     function authHeaders() {
         return authToken ? { Authorization: `Bearer ${authToken}` } : {};
