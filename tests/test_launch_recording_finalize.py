@@ -132,5 +132,22 @@ class LaunchHistoryMetadataTest(unittest.TestCase):
         self.assertEqual({r["camera"] for r in launch["recordings"]}, {"Cam-A"})
 
 
+class ReolinkSearchMidnightTest(unittest.TestCase):
+    def test_window_crossing_midnight_is_searched_per_day(self):
+        from datetime import datetime
+
+        start = datetime(2026, 11, 29, 23, 58, 0)
+        stop = datetime(2026, 11, 30, 0, 5, 0)
+        self.assertEqual(
+            launch_workflow._split_at_midnight(start, stop),
+            [
+                (start, datetime(2026, 11, 29, 23, 59, 59)),
+                (datetime(2026, 11, 30, 0, 0, 0), stop),
+            ],
+        )
+        same_day = (datetime(2026, 11, 30, 4, 0), datetime(2026, 11, 30, 4, 6))
+        self.assertEqual(launch_workflow._split_at_midnight(*same_day), [same_day])
+
+
 if __name__ == "__main__":
     unittest.main()

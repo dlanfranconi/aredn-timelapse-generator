@@ -1137,6 +1137,18 @@ def _reolink_time(value: datetime) -> Dict[str, int]:
     }
 
 
+def _split_at_midnight(start: datetime, stop: datetime) -> list[tuple]:
+    """Reolink's Search returns nothing for a range that crosses midnight,
+    so a window like 23:58-00:05 is searched one calendar day at a time."""
+    segments = []
+    while start.date() < stop.date():
+        end_of_day = start.replace(hour=23, minute=59, second=59, microsecond=0)
+        segments.append((start, end_of_day))
+        start = end_of_day + timedelta(seconds=1)
+    segments.append((start, stop))
+    return segments
+
+
 def _reolink_search_files(
     context: Dict[str, Any],
     record: Dict[str, Any],
@@ -1154,11 +1166,14 @@ def _reolink_search_files(
                     "channel": channel,
                     "onlyStatus": 0,
                     "streamType": stream_type,
-                    "StartTime": _reolink_time(window["start_local"]),
-                    "EndTime": _reolink_time(window["stop_local"]),
+                    "StartTime": _reolink_time(start),
+                    "EndTime": _reolink_time(stop),
                 }
             },
         }
+        for start, stop in _split_at_midnight(
+            window["start_local"], window["stop_local"]
+        )
     ]
     result = {
         "ok": True,

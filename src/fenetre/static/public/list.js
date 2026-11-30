@@ -56,25 +56,32 @@ const mapPanel = document.getElementById('map-panel');
 const listPanel = document.getElementById('list-panel');
 const mapElement = document.getElementById('map');
 
-const lightTileLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    maxZoom: 18,
-    minZoom: 0,
-    attribution: '&copy; OpenStreetMap contributors'
-});
-
-const darkTileLayer = L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
-    maxZoom: 18,
-    minZoom: 0,
-    subdomains: 'abcd',
-    attribution: '&copy; OpenStreetMap contributors &copy; CARTO'
-});
-
-const initialTileLayer = body.classList.contains('dark-mode') ? darkTileLayer : lightTileLayer;
-const map = L.map('map', {
-    layers: [initialTileLayer]
-}).setView([0, 0], 2);
-
-let activeTileLayer = initialTileLayer;
+// The map library comes from a CDN. It loads in the background (see
+// loadMapLibraries at the end of this file) so the camera list never waits
+// on it: viewers on the mesh without internet, or a slow or down CDN, still
+// get the list, just without the map. Until it loads, `map` is null and the
+// map functions below do nothing except remember the latest cameras.
+const MAP_LIBRARY_TIMEOUT_MS = 10000;
+const MAP_LIBRARY_FILES = {
+    css: [
+        'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css',
+        'https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css',
+        'https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css',
+    ],
+    // Keep these pinned: leaflet.markercluster 2.x is an ES module and fails
+    // as a classic script.
+    leaflet: 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js',
+    markercluster: 'https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js',
+};
+let map = null;
+let mapUnavailable = false;
+let pendingMapCameras = null;
+let lightTileLayer = null;
+let darkTileLayer = null;
+let activeTileLayer = null;
+let markerClusteringAvailable = false;
+var markerCluster = null;
+var circleLayerGroup = null;
 let latestMarkerBounds = null;
 const markerBoundsFitOptions = { padding: [50, 50] };
 let mapVisible = false;
@@ -263,6 +270,9 @@ function go2rtcFullPlayerUrl(go2rtc) {
 }
 
 function fitMapToMarkers() {
+    if (!map) {
+        return;
+    }
     setTimeout(() => {
         map.invalidateSize();
         if (latestMarkerBounds && latestMarkerBounds.isValid()) {
@@ -272,6 +282,9 @@ function fitMapToMarkers() {
 }
 
 function setMapVisible(visible) {
+    if (mapUnavailable) {
+        visible = false;
+    }
     mapVisible = visible;
     body.classList.toggle('map-visible', visible);
     mapToggleButton.classList.toggle('map-open', visible);
@@ -623,6 +636,9 @@ passwordSubmit.addEventListener('click', changeOwnPassword);
 });
 
 function applyMapTheme(isDark) {
+    if (!map) {
+        return;
+    }
     const desiredLayer = isDark ? darkTileLayer : lightTileLayer;
     if (desiredLayer === activeTileLayer) {
         return;
@@ -632,18 +648,94 @@ function applyMapTheme(isDark) {
     activeTileLayer = desiredLayer;
 }
 
-// Fall back to plain markers if the clustering plugin failed to load, so the
-// camera list still renders instead of the whole page stopping here.
-const markerClusteringAvailable = typeof L.markerClusterGroup === 'function';
-var markerCluster = markerClusteringAvailable ? L.markerClusterGroup() : L.layerGroup();
-if (!markerClusteringAvailable) {
-    console.warn('Leaflet.markercluster unavailable; showing unclustered markers.');
-}
-var circleLayerGroup = L.layerGroup();
-map.addLayer(markerCluster);
-map.addLayer(circleLayerGroup);
-
 var cameraMarkers = {};
+
+function initMap() {
+    lightTileLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        maxZoom: 18,
+        minZoom: 0,
+        attribution: '&copy; OpenStreetMap contributors'
+    });
+    darkTileLayer = L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+        maxZoom: 18,
+        minZoom: 0,
+        subdomains: 'abcd',
+        attribution: '&copy; OpenStreetMap contributors &copy; CARTO'
+    });
+    activeTileLayer = body.classList.contains('dark-mode') ? darkTileLayer : lightTileLayer;
+    map = L.map('map', { layers: [activeTileLayer] }).setView([0, 0], 2);
+
+    // Fall back to plain markers if the clustering plugin failed to load.
+    markerClusteringAvailable = typeof L.markerClusterGroup === 'function';
+    markerCluster = markerClusteringAvailable ? L.markerClusterGroup() : L.layerGroup();
+    if (!markerClusteringAvailable) {
+        console.warn('Leaflet.markercluster unavailable; showing unclustered markers.');
+    }
+    circleLayerGroup = L.layerGroup();
+    map.addLayer(markerCluster);
+    map.addLayer(circleLayerGroup);
+
+    if (pendingMapCameras) {
+        const cameras = pendingMapCameras;
+        pendingMapCameras = null;
+        updateCameraMap(cameras);
+    }
+    if (mapVisible) {
+        fitMapToMarkers();
+    }
+}
+
+function markMapUnavailable(reason) {
+    console.warn(`Map unavailable: ${reason}`);
+    mapUnavailable = true;
+    setMapVisible(false);
+    mapToggleButton.disabled = true;
+    mapToggleButton.title = 'Map unavailable: the map library could not be loaded';
+}
+
+function loadMapScript(src) {
+    return new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        const timer = setTimeout(() => reject(new Error(`timed out loading ${src}`)), MAP_LIBRARY_TIMEOUT_MS);
+        script.src = src;
+        script.async = false;
+        script.onload = () => {
+            clearTimeout(timer);
+            resolve();
+        };
+        script.onerror = () => {
+            clearTimeout(timer);
+            reject(new Error(`failed to load ${src}`));
+        };
+        document.head.appendChild(script);
+    });
+}
+
+async function loadMapLibraries() {
+    MAP_LIBRARY_FILES.css.forEach(href => {
+        const link = document.createElement('link');
+        link.rel = 'stylesheet';
+        link.href = href;
+        document.head.appendChild(link);
+    });
+    try {
+        await loadMapScript(MAP_LIBRARY_FILES.leaflet);
+    } catch (error) {
+        markMapUnavailable(error.message);
+        return;
+    }
+    try {
+        await loadMapScript(MAP_LIBRARY_FILES.markercluster);
+    } catch (error) {
+        console.warn(error.message);
+    }
+    try {
+        initMap();
+    } catch (error) {
+        map = null;
+        markMapUnavailable(error.message);
+    }
+}
 
 function clearCameraLayers() {
     markerCluster.clearLayers();
@@ -686,7 +778,7 @@ function extendBoundsWithLayer(layer) {
 }
 
 function focusCameraLayer(layer) {
-    if (!layer) {
+    if (!layer || !map) {
         return;
     }
     if (markerClusteringAvailable && layer instanceof L.Marker && markerCluster.hasLayer(layer)) {
@@ -805,6 +897,10 @@ function updateCameraMap(cameras) {
     // when nothing map-relevant actually did -- that periodic rebuild was
     // the main source of the map feeling laggy/janky if it landed while
     // someone was mid-pan or mid-zoom.
+    if (!map) {
+        pendingMapCameras = cameras;
+        return;
+    }
     const signature = cameraMapSignature(cameras);
     if (signature === lastCameraMapSignature && Object.keys(cameraMarkers).length > 0) {
         return;
@@ -1849,3 +1945,5 @@ document.addEventListener('visibilitychange', () => {
         updateAllCameras();
     }
 });
+
+loadMapLibraries();

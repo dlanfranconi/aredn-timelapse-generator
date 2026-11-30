@@ -2,6 +2,25 @@
 
 All notable changes to aredn-timelapse-server are documented in this file.
 
+## [2.2.3] - 2026-11-30
+
+### Added
+- Day/night button on the Launch Dashboard and on the admin pages
+  (configuration, launch dashboard, visual crop tool), matching the camera
+  page: it shows the mode it switches to and remembers the choice. The
+  admin pages get a night theme; it's generated from the light rules in
+  `static/admin/style.css`, so edit those rules rather than the generated
+  block at the end of the file.
+
+### Fixed
+- The camera list no longer depends on the map library. Leaflet now loads in
+  the background from unpkg with a 10-second timeout. If it can't load
+  (viewers on the mesh without internet, or a slow or down CDN), the list
+  still shows and the map button is disabled. Based on upstream af6a276.
+- Reolink SD downloads: searches are split at midnight, because the camera's
+  Search returns nothing for a range that crosses midnight. A launch near
+  midnight local time would have found no recording to download.
+
 ## [2.2.2] - 2026-11-29
 
 ### Fixed
