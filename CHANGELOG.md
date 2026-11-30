@@ -21,6 +21,14 @@ All notable changes to aredn-timelapse-server are documented in this file.
   which a long continuous recording could push past the container limit),
   remuxed to faststart MP4, and stay due for 6 h after the launch window
   instead of 1 h so slow one-at-a-time pulls over the mesh don't expire.
+  Reolink launch requests also follow the camera's `verify_ssl` (default
+  off, like snapshot capture), so self-signed HTTPS cameras work.
+
+### Added
+- `record.record_method: schedule` for Reolink cameras without
+  `SetManualRec` (e.g. RLC-811A): the launch turns on the continuous row of
+  the camera's SD-card schedule at the start of the window and off at the
+  end, leaving motion/AI recording untouched, then downloads the window.
 - Launch actions could fire up to `refresh_interval_s` late (15 min on
   the production config), so a recording meant to start 60 s before
   launch could miss it. Due actions are now checked every 15 s; the

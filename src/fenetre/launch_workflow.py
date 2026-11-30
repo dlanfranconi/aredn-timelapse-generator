@@ -513,6 +513,9 @@ def _camera_network_context(camera_config: Dict[str, Any]) -> Dict[str, Any]:
         "channel": channel,
         "username": username,
         "password": password,
+        # Same default as snapshot capture (compat.py): .local.mesh HTTPS
+        # cameras are self-signed, so verification is opt-in.
+        "verify_ssl": _bool_config(camera_config.get("verify_ssl"), False),
     }
 
 
@@ -1112,6 +1115,7 @@ def _reolink_post_json(
     response = requests.request(
         "POST",
         _reolink_api_url(context, record),
+        verify=bool(context.get("verify_ssl", False)),
         params=_reolink_request_params(context, record, command),
         json=body,
         timeout=float(record.get("timeout_s") or 10),
@@ -1170,6 +1174,7 @@ def _reolink_search_files(
     response = requests.request(
         "POST",
         _reolink_api_url(context, record),
+        verify=bool(context.get("verify_ssl", False)),
         params=_reolink_request_params(context, record, "Search"),
         json=body,
         timeout=float(record.get("timeout_s") or 20),
@@ -1540,6 +1545,7 @@ def _reolink_download_files(
         with requests.request(
             "GET",
             _reolink_api_url(context, record),
+            verify=bool(context.get("verify_ssl", False)),
             params=params,
             timeout=(20, read_timeout),
             stream=True,
@@ -1565,6 +1571,64 @@ def _reolink_download_files(
     return downloaded
 
 
+def _reolink_uses_schedule_toggle(record: Dict[str, Any]) -> bool:
+    """Cameras without SetManualRec (e.g. RLC-811A) record the launch by
+    switching on the continuous ("TIMING") row of their SD schedule, then
+    off again, leaving motion/AI recording as it was."""
+    method = str(record.get("record_method") or "").strip().lower()
+    return method in {"schedule", "timing", "continuous_schedule"}
+
+
+def _reolink_set_continuous(
+    context: Dict[str, Any],
+    record: Dict[str, Any],
+    channel: int,
+    enabled: bool,
+    dry_run: bool,
+) -> Dict[str, Any]:
+    table_value = ("1" if enabled else "0") * 168
+    if dry_run:
+        return {
+            "ok": True,
+            "vendor": "reolink",
+            "command": "SetRecV20",
+            "timing": "continuous" if enabled else "off",
+            "dry_run": True,
+        }
+    timeout = float(record.get("timeout_s") or 20)
+
+    def call(command: str, param: Dict[str, Any]) -> Any:
+        response = requests.request(
+            "POST",
+            _reolink_api_url(context, record),
+            verify=bool(context.get("verify_ssl", False)),
+            params=_reolink_request_params(context, record, command),
+            json=[{"cmd": command, "action": 0, "param": param}],
+            timeout=timeout,
+        )
+        response.raise_for_status()
+        return _reolink_check_json(command, response.json())
+
+    current = call("GetRecV20", {"channel": channel})
+    rec = dict(((current[0] or {}).get("value") or {}).get("Rec") or {})
+    schedule = dict(rec.get("schedule") or {})
+    table = dict(schedule.get("table") or {})
+    if not table:
+        raise LaunchWorkflowError("Reolink GetRecV20 returned no schedule table.")
+    table["TIMING"] = table_value
+    schedule.update({"channel": channel, "table": table})
+    rec.update({"schedule": schedule, "enable": 1})
+    rec.setdefault("overwrite", 1)
+    call("SetRecV20", {"Rec": rec})
+    return {
+        "ok": True,
+        "vendor": "reolink",
+        "command": "SetRecV20",
+        "timing": "continuous" if enabled else "off",
+        "dry_run": False,
+    }
+
+
 def _execute_reolink_record_action(
     config: Dict[str, Any],
     action: Dict[str, Any],
@@ -1575,6 +1639,21 @@ def _execute_reolink_record_action(
 ) -> Dict[str, Any]:
     channel = _parse_int(record.get("channel") or context.get("channel"), 0)
     kind = action["kind"]
+    if kind in {"record_start", "record_stop"} and _reolink_uses_schedule_toggle(
+        record
+    ):
+        if not _reolink_manual_record_enabled(record):
+            return {
+                "ok": True,
+                "vendor": "reolink",
+                "kind": kind,
+                "skipped": True,
+                "reason": "manual Reolink recording is disabled",
+                "dry_run": dry_run,
+            }
+        return _reolink_set_continuous(
+            context, record, channel, kind == "record_start", dry_run
+        )
     if kind == "record_start":
         if not _reolink_manual_record_enabled(record):
             return {

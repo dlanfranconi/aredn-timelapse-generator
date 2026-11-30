@@ -378,5 +378,49 @@ class LocalRtspRecordingCommandTest(unittest.TestCase):
         self.assertNotIn("0:a:0?", cmd)
 
 
+class ReolinkScheduleToggleTest(unittest.TestCase):
+    def _response(self, payload):
+        response = MagicMock()
+        response.json.return_value = payload
+        response.raise_for_status.return_value = None
+        return response
+
+    def test_start_turns_on_timing_row_and_keeps_motion_rows(self):
+        current = [
+            {
+                "cmd": "GetRecV20",
+                "code": 0,
+                "value": {
+                    "Rec": {
+                        "enable": 1,
+                        "overwrite": 1,
+                        "schedule": {
+                            "channel": 0,
+                            "table": {"MD": "1" * 168, "TIMING": "0" * 168},
+                        },
+                    }
+                },
+            }
+        ]
+        ok = [{"cmd": "SetRecV20", "code": 0, "value": {"rspCode": 200}}]
+        context = {"host": "cam", "username": "u", "password": "p"}
+        record = {"vendor": "reolink", "record_method": "schedule"}
+        window = {}
+        for kind, expected in (("record_start", "1"), ("record_stop", "0")):
+            with patch.object(
+                launch_workflow.requests,
+                "request",
+                side_effect=[self._response(current), self._response(ok)],
+            ) as request:
+                result = launch_workflow._execute_reolink_record_action(
+                    {}, {"kind": kind}, record, context, window, dry_run=False
+                )
+            sent = request.call_args_list[1].kwargs["json"][0]["param"]["Rec"]
+            self.assertEqual(sent["schedule"]["table"]["TIMING"], expected * 168)
+            self.assertEqual(sent["schedule"]["table"]["MD"], "1" * 168)
+            self.assertFalse(request.call_args_list[1].kwargs["verify"])
+            self.assertTrue(result["ok"])
+
+
 if __name__ == "__main__":
     unittest.main()
