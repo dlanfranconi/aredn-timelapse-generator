@@ -40,6 +40,14 @@ _local_rtsp_recorders: Dict[str, Dict[str, Any]] = {}
 _finalizing_paths: set = set()
 _finalizing_lock = threading.Lock()
 LOCAL_RTSP_MIN_RESTART_S = 20
+# A recorder whose file hasn't grown for this long is restarted even though
+# ffmpeg is still running: over a congested mesh link the RTSP session can
+# stay open (keepalives answered) while no video arrives, and ffmpeg's socket
+# timeout never fires.
+LOCAL_RTSP_STALL_S = 45
+# Parts smaller than this hold no usable video (headers only) and are removed
+# when the recording stops so they don't show up as broken clips.
+LOCAL_RTSP_MIN_PART_BYTES = 16 * 1024
 
 
 def local_rtsp_recording_active(camera_name: str) -> bool:
@@ -1833,21 +1841,54 @@ def _start_local_rtsp_process(source_url: str, path: str, record, duration_s: in
     return process, command
 
 
-def supervise_local_rtsp_recorders(now_ts: float | None = None) -> list[Dict]:
-    """Restart recorders whose ffmpeg ended before their window did.
+def _stop_process(process, timeout_s: float = 5) -> None:
+    process.terminate()
+    try:
+        process.wait(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=5)
 
-    On a flaky mesh link the RTSP session can drop mid-launch; each restart
-    writes the next -partN.mp4 so earlier footage is kept.
+
+def supervise_local_rtsp_recorders(now_ts: float | None = None) -> list[Dict]:
+    """Restart recorders whose ffmpeg ended, or stalled, before their window did.
+
+    On a flaky mesh link the RTSP session can drop mid-launch, or stay open
+    while no video arrives; each restart writes the next -partN.mp4 so earlier
+    footage is kept.
     """
     now_ts = time.time() if now_ts is None else now_ts
     restarted = []
     for key, recorder in list(_local_rtsp_recorders.items()):
         process = recorder.get("process")
-        if process is None or process.poll() is None:
+        if process is None:
             continue
         remaining = int(float(recorder.get("ends_at") or 0) - now_ts)
-        if remaining < LOCAL_RTSP_MIN_RESTART_S:
-            continue
+        reason = None
+        if process.poll() is None:
+            size = _file_size(recorder.get("path") or "")
+            if size > int(recorder.get("last_size", -1)):
+                recorder["last_size"] = size
+                recorder["last_growth_at"] = now_ts
+                continue
+            last_growth_at = float(
+                recorder.get("last_growth_at") or recorder.get("started_at") or now_ts
+            )
+            if (
+                now_ts - last_growth_at < LOCAL_RTSP_STALL_S
+                or remaining < LOCAL_RTSP_MIN_RESTART_S
+            ):
+                continue
+            reason = f"stalled for {int(now_ts - last_growth_at)}s"
+            try:
+                _stop_process(process)
+            except Exception as exc:
+                logger.warning("Could not stop stalled recorder %s: %s", key, exc)
+                continue
+        else:
+            if remaining < LOCAL_RTSP_MIN_RESTART_S:
+                continue
+            reason = f"ended early (exit {process.returncode})"
         part = int(recorder.get("part") or 1) + 1
         path = _part_path(recorder["base_path"], part)
         try:
@@ -1858,10 +1899,9 @@ def supervise_local_rtsp_recorders(now_ts: float | None = None) -> list[Dict]:
             logger.warning("Could not restart launch recorder %s: %s", key, exc)
             continue
         logger.warning(
-            "Launch recorder for %s ended early (exit %s); restarted as part %s "
-            "for the remaining %ss.",
+            "Launch recorder for %s %s; restarted as part %s for the remaining %ss.",
             recorder.get("camera"),
-            process.returncode,
+            reason,
             part,
             remaining,
         )
@@ -1871,10 +1911,12 @@ def supervise_local_rtsp_recorders(now_ts: float | None = None) -> list[Dict]:
                 "path": path,
                 "part": part,
                 "command": _sanitize_command_for_logs(command),
+                "last_size": -1,
+                "last_growth_at": now_ts,
             }
         )
         recorder.setdefault("paths", []).append(path)
-        restarted.append({"key": key, "part": part, "path": path})
+        restarted.append({"key": key, "part": part, "path": path, "reason": reason})
     return restarted
 
 
@@ -1955,6 +1997,7 @@ def _execute_local_rtsp_record_action(
             "ends_at": started_at + duration_s,
             "command": result["command"],
             "started_at": started_at,
+            "last_growth_at": started_at,
             "camera": action["camera"],
         }
         result["pid"] = process.pid
@@ -1974,6 +2017,19 @@ def _execute_local_rtsp_record_action(
                 result["killed"] = True
         result["returncode"] = process.poll() if process else None
         paths = (recorder or {}).get("paths") or [output_path]
+        if len(paths) > 1:
+            # Drop restart parts that never received video.
+            kept = []
+            for path in paths:
+                if _file_size(path) < LOCAL_RTSP_MIN_PART_BYTES:
+                    try:
+                        os.remove(path)
+                    except OSError:
+                        pass
+                else:
+                    kept.append(path)
+            result["empty_parts_removed"] = len(paths) - len(kept)
+            paths = kept
         result["parts"] = len(paths)
         if process:
             _finalize_recordings_in_background(

@@ -311,6 +311,40 @@ class RecorderSupervisorTest(unittest.TestCase):
             self.assertEqual(launch_workflow.supervise_local_rtsp_recorders(), [])
         start.assert_not_called()
 
+    def test_restarts_running_recorder_whose_file_stopped_growing(self):
+        recorder = self._recorder(None, 300)
+        recorder.update({"last_size": 5000, "last_growth_at": time.time() - 60})
+        stalled_process = recorder["process"]
+        launch_workflow._local_rtsp_recorders["k"] = recorder
+        with patch.object(
+            launch_workflow, "_file_size", return_value=5000
+        ), patch.object(
+            launch_workflow,
+            "_start_local_rtsp_process",
+            return_value=(MagicMock(), ["ffmpeg"]),
+        ):
+            restarted = launch_workflow.supervise_local_rtsp_recorders()
+        stalled_process.terminate.assert_called_once()
+        self.assertEqual(restarted[0]["path"], "/x/launch-cam-part2.mp4")
+        self.assertIn("stalled", restarted[0]["reason"])
+
+    def test_growing_or_recently_started_recorder_is_not_restarted(self):
+        growing = self._recorder(None, 300)
+        growing.update({"last_size": 5000, "last_growth_at": time.time() - 60})
+        fresh = self._recorder(None, 300)
+        fresh.update({"path": "/x/fresh.mp4", "started_at": time.time() - 10})
+        launch_workflow._local_rtsp_recorders.update({"g": growing, "f": fresh})
+        sizes = {"/x/launch-cam.mp4": 9000, "/x/fresh.mp4": 0}
+        with patch.object(
+            launch_workflow, "_file_size", side_effect=lambda p: sizes[p]
+        ), patch.object(launch_workflow, "_start_local_rtsp_process") as start:
+            self.assertEqual(launch_workflow.supervise_local_rtsp_recorders(), [])
+            fresh["last_size"] = 0
+            fresh["last_growth_at"] = time.time() - 10
+            self.assertEqual(launch_workflow.supervise_local_rtsp_recorders(), [])
+        start.assert_not_called()
+        self.assertEqual(growing["last_size"], 9000)
+
 
 class LocalRtspRecordingCommandTest(unittest.TestCase):
     def test_records_audio_as_aac_by_default(self):

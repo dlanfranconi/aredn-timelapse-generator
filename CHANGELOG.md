@@ -14,6 +14,9 @@ All notable changes to aredn-timelapse-server are documented in this file.
   regular MP4 after the window, ffmpeg gives up on a stalled stream after
   `record.rtsp_timeout_s` (default 20 s), and a recorder that ends early is
   restarted as `-part2.mp4`, `-part3.mp4`, ... for the rest of the window.
+  A recorder whose file stops growing for 45 s is restarted too (on a
+  congested mesh link the RTSP session can stay open with no video
+  arriving), and restart parts that never got any video are removed.
 - Launch actions could fire up to `refresh_interval_s` late (15 min on
   the production config), so a recording meant to start 60 s before
   launch could miss it. Due actions are now checked every 15 s; the
