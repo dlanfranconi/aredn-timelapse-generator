@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+import contextlib
+import fnmatch
 import glob
 import base64
 import http.server
@@ -11,6 +13,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import secrets
 import subprocess
 import threading
@@ -82,7 +85,7 @@ from fenetre.camera_utils import (
     format_shutter_speed,
     sanitize_url_for_logs,
 )
-from fenetre.config import config_load
+from fenetre.config import DEFAULT_MAX_CONCURRENT_IMAGE_JOBS, config_load
 from fenetre.daylight import observe_daylight_frame, run_end_of_day
 from fenetre.launch_workflow import (
     camera_name_for_recording_path,
@@ -117,6 +120,7 @@ from fenetre.timelapse import (
 from fenetre.ui_utils import copy_public_html_files
 from fenetre.cameras_metadata import (
     build_cameras_metadata,
+    camera_capture_paused,
     camera_visibility,
     write_cameras_metadata,
 )
@@ -131,6 +135,7 @@ mimetypes.add_type("video/mp2t", ".ts")
 TIMELAPSE_VIDEO_EXTENSIONS = {"mp4", "webm", "m3u8"}
 DATE_DIR_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _sunrise_sunset_window_cache = {}
+LAUNCH_WORKFLOW_TICK_S = 15
 
 _GOPRO_BLE_AVAILABLE = True
 try:
@@ -340,6 +345,78 @@ def configure_mqtt_manager(global_cfg: Dict) -> None:
 def configure_profiler(global_cfg: Dict) -> None:
     profiler.configure(global_cfg.get("profiler", {}))
     profiler.start()
+
+
+# Bounds how many camera threads hold and work on a full-resolution decoded
+# frame at once (decode, post-process, save). Network fetches stay outside it
+# so slow mesh links still download in parallel.
+_image_job_slots = threading.BoundedSemaphore(DEFAULT_MAX_CONCURRENT_IMAGE_JOBS)
+_image_job_slots_size = DEFAULT_MAX_CONCURRENT_IMAGE_JOBS
+
+
+def configure_image_job_slots(global_cfg: Dict) -> None:
+    global _image_job_slots, _image_job_slots_size
+    size = int(
+        global_cfg.get("max_concurrent_image_jobs", DEFAULT_MAX_CONCURRENT_IMAGE_JOBS)
+    )
+    if size != _image_job_slots_size:
+        # Holders of the old semaphore release into it; new work uses the new one.
+        _image_job_slots = threading.BoundedSemaphore(size)
+        _image_job_slots_size = size
+        logger.info("Concurrent image jobs limited to %d.", size)
+
+
+_image_jobs_active = 0
+_image_jobs_active_lock = threading.Lock()
+_process_started_at = time.time()
+
+
+@contextlib.contextmanager
+def image_job_slot():
+    global _image_jobs_active
+    slots = _image_job_slots
+    with slots:
+        with _image_jobs_active_lock:
+            _image_jobs_active += 1
+        try:
+            yield
+        finally:
+            with _image_jobs_active_lock:
+                _image_jobs_active -= 1
+
+
+def _timelapse_queue_length() -> Optional[int]:
+    if not timelapse_queue_file:
+        return None
+    try:
+        with timelapse_queue_lock:
+            with open(timelapse_queue_file, "r") as f:
+                return sum(1 for line in f if line.strip())
+    except OSError:
+        return None
+
+
+def runtime_stats() -> Dict:
+    """In-process counters for the admin dashboard's System panel."""
+
+    def alive(entry):
+        return any(
+            isinstance(t, Thread) and t.is_alive() for t in (entry or {}).values()
+        )
+
+    cameras = globals().get("cameras_config") or {}
+    return {
+        "uptime_s": int(time.time() - _process_started_at),
+        "image_jobs_active": _image_jobs_active,
+        "image_jobs_limit": _image_job_slots_size,
+        "cameras_configured": len(cameras),
+        "cameras_capturing": sum(
+            1 for entry in list(active_camera_threads.values()) if alive(entry)
+        ),
+        "timelapse_queue": _timelapse_queue_length(),
+        "archive_queue": len(archive_q),
+        "frequent_timelapse_queue": len(frequent_timelapse_q),
+    }
 
 
 def derive_global_config(global_cfg: Dict) -> Dict:
@@ -1030,20 +1107,25 @@ def snap(camera_name, camera_config: Dict):
     if not current_config_matches_snap_thread():
         return
     previous_exif_bytes = previous_pic.info.get("exif") or b""
-    if len(camera_config.get("postprocessing", [])) > 0:
-        with profiler.timed(f"camera.{camera_name}.postprocess"):
-            previous_pic = postprocess(
+    with image_job_slot():
+        if len(camera_config.get("postprocessing", [])) > 0:
+            with profiler.timed(f"camera.{camera_name}.postprocess"):
+                previous_pic = postprocess(
+                    previous_pic,
+                    camera_config.get("postprocessing", []),
+                    global_config,
+                    camera_config,
+                )
+        with profiler.timed(f"camera.{camera_name}.daylight_observe"):
+            observe_daylight_frame(
+                camera_name,
+                previous_pic_fullpath,
                 previous_pic,
-                camera_config.get("postprocessing", []),
-                global_config,
-                camera_config,
+                camera_config.get("sky_area"),
             )
-    with profiler.timed(f"camera.{camera_name}.daylight_observe"):
-        observe_daylight_frame(
-            camera_name,
-            previous_pic_fullpath,
-            previous_pic,
-            camera_config.get("sky_area"),
+        # SSIM only needs a small crop; keep that instead of the full frame.
+        previous_ssim_ref = ssim_reference(
+            previous_pic, camera_config.get("ssim_area", None)
         )
     fixed_snap_interval = camera_config.get("snap_interval_s", None)
     if camera_name not in sleep_intervals:
@@ -1059,14 +1141,21 @@ def snap(camera_name, camera_config: Dict):
         # Immediately save the previous pic to disk. Held under RELOCATE_LOCK so
         # an admin-triggered media_dir relocation cannot swap the photos/launches
         # symlink out from under an in-progress write.
-        with RELOCATE_LOCK:
-            write_pic_to_disk(
-                previous_pic,
-                previous_pic_fullpath,
-                camera_config.get("mozjpeg_optimize", False),
-                previous_exif_bytes,
-            )
+        # previous_pic is None when we loop back without a new capture (a
+        # deferred live-view capture); it was already written.
+        if previous_pic is not None:
+            with image_job_slot(), RELOCATE_LOCK:
+                write_pic_to_disk(
+                    previous_pic,
+                    previous_pic_fullpath,
+                    camera_config.get("mozjpeg_optimize", False),
+                    previous_exif_bytes,
+                )
+            # Saved; drop the full-resolution frame instead of holding it
+            # through the sleep (~11-25 MB per camera).
+            previous_pic = None
 
+        with RELOCATE_LOCK:
             # Read EXIF data that will be used for metrics
             from .postprocess import get_exif_dict
 
@@ -1230,28 +1319,30 @@ def snap(camera_name, camera_config: Dict):
             logger.error(f"{camera_name}: Could not fetch picture.")
             raise ValueError
         new_exif_bytes = new_pic.info.get("exif") or b""
-        if len(camera_config.get("postprocessing", [])) > 0:
-            with profiler.timed(f"camera.{camera_name}.postprocess"):
-                new_pic = postprocess(
+        # The capture above only holds the compressed bytes (PIL decodes
+        # lazily); the full-resolution work happens here, bounded.
+        with image_job_slot():
+            if len(camera_config.get("postprocessing", [])) > 0:
+                with profiler.timed(f"camera.{camera_name}.postprocess"):
+                    new_pic = postprocess(
+                        new_pic,
+                        camera_config.get("postprocessing", []),
+                        global_config,
+                        camera_config,
+                    )
+            with profiler.timed(f"camera.{camera_name}.daylight_observe"):
+                observe_daylight_frame(
+                    camera_name,
+                    new_pic_fullpath,
                     new_pic,
-                    camera_config.get("postprocessing", []),
-                    global_config,
-                    camera_config,
+                    camera_config.get("sky_area"),
                 )
-        with profiler.timed(f"camera.{camera_name}.daylight_observe"):
-            observe_daylight_frame(
-                camera_name,
-                new_pic_fullpath,
-                new_pic,
-                camera_config.get("sky_area"),
-            )
+            new_ssim_ref = ssim_reference(new_pic, camera_config.get("ssim_area", None))
         # SSIM activity logic. With snap_interval_s set, SSIM can still
         # temporarily switch the next capture to activity_interval_s.
         if not sunrise_sunset:
             with profiler.timed(f"camera.{camera_name}.ssim"):
-                ssim = get_ssim_for_area(
-                    previous_pic, new_pic, camera_config.get("ssim_area", None)
-                )
+                ssim = compare_ssim_references(previous_ssim_ref, new_ssim_ref)
             ssim_setpoint = camera_config.get("ssim_setpoint", 0.85)
             if fixed_snap_interval:
                 sleep_intervals[camera_name] = (
@@ -1281,10 +1372,77 @@ def snap(camera_name, camera_config: Dict):
             end_time - start_time
         )
         previous_pic = new_pic
+        previous_ssim_ref = new_ssim_ref
         previous_exif_bytes = new_exif_bytes
         previous_pic_dir = new_pic_dir
         previous_pic_fullpath = new_pic_fullpath
         previous_mode = current_mode
+
+
+def _ssim_crop_points(
+    size: Tuple[int, int], area: str
+) -> Optional[Tuple[int, int, int, int]]:
+    crop_points_list = [float(i) for i in area.split(",")]
+    img_width, img_height = size
+
+    # If all values are <= 1.0, treat them as ratios
+    if all(v <= 1.0 for v in crop_points_list):
+        x1 = int(img_width * crop_points_list[0])
+        y1 = int(img_height * crop_points_list[1])
+        x2 = int(img_width * crop_points_list[2])
+        y2 = int(img_height * crop_points_list[3])
+    else:  # Otherwise, treat as absolute pixel values (legacy)
+        x1, y1, x2, y2 = (int(v) for v in crop_points_list[:4])
+
+    crop_points = (
+        max(0, min(img_width, x1)),
+        max(0, min(img_height, y1)),
+        max(0, min(img_width, x2)),
+        max(0, min(img_height, y2)),
+    )
+    if crop_points[2] <= crop_points[0] or crop_points[3] <= crop_points[1]:
+        logger.warning(
+            "Invalid SSIM crop area %s for image size %s; skipping SSIM crop.",
+            area,
+            size,
+        )
+        return None
+    logger.debug(f"SSIM crop points: {crop_points}")
+    return crop_points
+
+
+def ssim_reference(
+    image: Image.Image, area: Optional[str]
+) -> Optional[Tuple[Tuple[int, int], np.ndarray]]:
+    """The grayscale pixels SSIM compares, plus the source size.
+
+    With an ssim_area this is a 50x50 crop, so a camera thread can keep it
+    between captures instead of the full-resolution frame. Returns None when
+    the area is invalid for this image (SSIM is then treated as 1.0).
+    """
+    target = image
+    if area:
+        crop_points = _ssim_crop_points(image.size, area)
+        if crop_points is None:
+            return None
+        target = image.resize((50, 50), box=crop_points)
+    return image.size, np.array(target.convert("L"))
+
+
+def compare_ssim_references(
+    ref1: Optional[Tuple[Tuple[int, int], np.ndarray]],
+    ref2: Optional[Tuple[Tuple[int, int], np.ndarray]],
+) -> float:
+    if ref1 is None or ref2 is None:
+        return 1.0
+    size1, pixels1 = ref1
+    size2, pixels2 = ref2
+    if size1 != size2:
+        logger.error(
+            f"Images {size1} and {size2} are not the same size, cannot compare SSIM."
+        )
+        return 1.0
+    return structural_similarity(pixels1, pixels2, data_range=255)
 
 
 def get_ssim_for_area(
@@ -1295,54 +1453,9 @@ def get_ssim_for_area(
             f"Images {image1.size} and {image2.size} are not the same size, cannot compare SSIM."
         )
         return 1.0
-
-    target_image1 = image1
-    target_image2 = image2
-
-    # Compute SSIM on the full image.
-    if area:
-        crop_points_list = [float(i) for i in area.split(",")]
-
-        # If all values are <= 1.0, treat them as ratios
-        if all(v <= 1.0 for v in crop_points_list):
-            img_width, img_height = image1.size
-            x1 = int(img_width * crop_points_list[0])
-            y1 = int(img_height * crop_points_list[1])
-            x2 = int(img_width * crop_points_list[2])
-            y2 = int(img_height * crop_points_list[3])
-            crop_points = (x1, y1, x2, y2)
-        else:  # Otherwise, treat as absolute pixel values (legacy)
-            crop_points = (
-                int(crop_points_list[0]),
-                int(crop_points_list[1]),
-                int(crop_points_list[2]),
-                int(crop_points_list[3]),
-            )
-
-        img_width, img_height = image1.size
-        x1, y1, x2, y2 = crop_points
-        crop_points = (
-            max(0, min(img_width, x1)),
-            max(0, min(img_height, y1)),
-            max(0, min(img_width, x2)),
-            max(0, min(img_height, y2)),
-        )
-        if crop_points[2] <= crop_points[0] or crop_points[3] <= crop_points[1]:
-            logger.warning(
-                "Invalid SSIM crop area %s for image size %s; skipping SSIM crop.",
-                area,
-                image1.size,
-            )
-            return 1.0
-
-        logger.debug(f"SSIM crop points: {crop_points}")
-        target_image1 = image1.resize((50, 50), box=crop_points)
-        target_image2 = image2.resize((50, 50), box=crop_points)
-
-    image1_np = np.array(target_image1.convert("L"))
-    image2_np = np.array(target_image2.convert("L"))
-
-    return structural_similarity(image1_np, image2_np, data_range=255)
+    return compare_ssim_references(
+        ssim_reference(image1, area), ssim_reference(image2, area)
+    )
 
 
 def _cors_allow_origin_for_request(request_origin, cors_config):
@@ -1385,6 +1498,54 @@ def _classify_timelapse_file(
     return "daily"
 
 
+def _timelapse_candidate_names(date_name: str) -> List[str]:
+    return sorted(f"{date_name}.{ext}" for ext in TIMELAPSE_VIDEO_EXTENSIONS)
+
+
+_TIMELAPSE_LIST_CACHE_TTL_S = 300
+_timelapse_list_cache: Dict[tuple, Tuple[float, float, List[Dict]]] = {}
+_timelapse_list_cache_lock = threading.Lock()
+
+
+def cached_camera_timelapses(
+    camera_name: str,
+    work_dir: str,
+    daily_config: Dict,
+    frequent_config: Dict,
+) -> List[Dict]:
+    """discover_camera_timelapses() with a short per-camera cache.
+
+    Every viewer's page asks for each camera's list; daily timelapses change
+    once a day, so a few minutes of staleness is fine. A new day folder
+    (camera folder mtime change) invalidates the entry immediately.
+    """
+    key = (
+        camera_name,
+        work_dir,
+        json.dumps(daily_config, sort_keys=True, default=str),
+        json.dumps(frequent_config, sort_keys=True, default=str),
+    )
+    try:
+        dir_mtime = os.stat(os.path.join(work_dir, "photos", camera_name)).st_mtime
+    except OSError:
+        dir_mtime = 0.0
+    now = time.monotonic()
+    with _timelapse_list_cache_lock:
+        cached = _timelapse_list_cache.get(key)
+        if (
+            cached
+            and cached[1] == dir_mtime
+            and now - cached[0] < _TIMELAPSE_LIST_CACHE_TTL_S
+        ):
+            return cached[2]
+    results = discover_camera_timelapses(
+        camera_name, work_dir, daily_config, frequent_config
+    )
+    with _timelapse_list_cache_lock:
+        _timelapse_list_cache[key] = (now, dir_mtime, results)
+    return results
+
+
 def discover_camera_timelapses(
     camera_name: str,
     work_dir: str,
@@ -1408,26 +1569,30 @@ def discover_camera_timelapses(
             continue
         daily_candidates = []
         frequent_candidates = []
-        for filename in sorted(os.listdir(day_dir)):
-            base, extension = os.path.splitext(filename)
-            if base != date_name:
-                continue
-            extension = extension.lstrip(".").lower()
+        # Stat only the few possible names (<date>.<ext>) instead of listing
+        # the day folder, which also holds thousands of JPEGs; on a spinning
+        # disk with a cold cache that listing is what made this slow.
+        for filename in _timelapse_candidate_names(date_name):
+            extension = filename.rsplit(".", 1)[1]
             timelapse_type = _classify_timelapse_file(
                 filename, daily_config, frequent_config
             )
             if not timelapse_type:
                 continue
             filepath = os.path.join(day_dir, filename)
-            if not os.path.isfile(filepath) or os.path.getsize(filepath) <= 0:
+            try:
+                stat_result = os.stat(filepath)
+            except OSError:
+                continue
+            if not stat.S_ISREG(stat_result.st_mode) or stat_result.st_size <= 0:
                 continue
             item = {
                 "date": date_name,
                 "type": timelapse_type,
                 "format": extension,
                 "url": f"/photos/{camera_name}/{date_name}/{filename}",
-                "bytes": os.path.getsize(filepath),
-                "mtime": int(os.path.getmtime(filepath)),
+                "bytes": stat_result.st_size,
+                "mtime": int(stat_result.st_mtime),
             }
             if timelapse_type == "daily":
                 daily_candidates.append(item)
@@ -1447,7 +1612,7 @@ def discover_camera_timelapses(
 
 def is_camera_timelapse_enabled(camera_name: str) -> bool:
     camera_cfg = cameras_config.get(camera_name, {})
-    if camera_cfg.get("disabled", False):
+    if camera_capture_paused(camera_cfg):
         return False
     if camera_cfg.get("generate_timelapse") is False:
         return False
@@ -1733,7 +1898,7 @@ class FenetreHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
         if not timelapse_enabled:
             timelapses = []
         else:
-            timelapses = discover_camera_timelapses(
+            timelapses = cached_camera_timelapses(
                 camera_name,
                 current_global_config.get("work_dir", "."),
                 current_timelapse_config.get("daily_timelapse", {}) or {},
@@ -2718,6 +2883,7 @@ def run_admin_server_func(
     flask_app.config["FENETRE_CONFIG_FILE"] = fenetre_config_file
     flask_app.config["FENETRE_PID_FILE_PATH"] = fenetre_pid_file
     flask_app.config["EXIT_EVENT"] = exit_event
+    flask_app.config["RUNTIME_STATS_PROVIDER"] = runtime_stats
 
     global admin_server_instance_global
     try:
@@ -2977,8 +3143,37 @@ def main(argv):
     if not os.path.exists(timelapse_queue_file):
         open(timelapse_queue_file, "a").close()  # Create the file if it does not exist
     get_queue_size_and_set_metric(timelapse_queue_file, timelapse_queue_lock)
-    cleanup_stale_timelapse_artifacts_for_all_cameras()
-    queue_missing_daily_timelapses()
+
+    # The launch workflow doesn't touch photo folders; start it now so the
+    # folder scans below can never delay a launch.
+    launch_workflow_thread_global = Thread(
+        target=launch_workflow_loop, daemon=True, name="launch_workflow_loop"
+    )
+    launch_workflow_thread_global.start()
+    logger.info(f"Starting thread {launch_workflow_thread_global.name}")
+
+    # Scanning every day folder can take minutes on a large archive on a
+    # spinning disk, so do it in the background. The archive and timelapse
+    # threads wait for it below: the cleanup removes leftover temp files and
+    # must not race an encode in progress.
+    def startup_folder_maintenance():
+        started = time.monotonic()
+        try:
+            cleanup_stale_timelapse_artifacts_for_all_cameras()
+            queue_missing_daily_timelapses()
+        except Exception:
+            logger.exception("Startup folder maintenance failed")
+        logger.info(
+            "Startup folder maintenance finished in %.0fs.",
+            time.monotonic() - started,
+        )
+
+    startup_maintenance_thread = Thread(
+        target=startup_folder_maintenance,
+        daemon=True,
+        name="startup_folder_maintenance",
+    )
+    startup_maintenance_thread.start()
 
     logger.info("Disk management thread will start in 10s...")
     interruptible_sleep(10, exit_event)
@@ -2997,6 +3192,8 @@ def main(argv):
 
     logger.info("Archive thread will start in 10s...")
     interruptible_sleep(10, exit_event)
+    while startup_maintenance_thread.is_alive() and not exit_event.is_set():
+        startup_maintenance_thread.join(timeout=5)
     archive_thread_global = Thread(
         target=archive_loop, daemon=True, name="archive_loop"
     )
@@ -3043,14 +3240,6 @@ def main(argv):
         )
     else:
         logger.warning("Frequent timelapse scheduler is disabled.")
-
-    logger.info("Launch workflow thread will start in 5s...")
-    interruptible_sleep(5, exit_event)
-    launch_workflow_thread_global = Thread(
-        target=launch_workflow_loop, daemon=True, name="launch_workflow_loop"
-    )
-    launch_workflow_thread_global.start()
-    logger.info(f"Starting thread {launch_workflow_thread_global.name}")
 
     try:
         while not exit_event.is_set():
@@ -3108,6 +3297,7 @@ def load_and_apply_configuration(initial_load=False, config_file_override=None):
         )
         apply_module_levels(global_config.get("logging_levels", {}))
         configure_profiler(global_config)
+        configure_image_job_slots(global_config)
         configure_mqtt_manager(global_config)
         try:
             if ensure_default_admin_user(config_path_to_load):
@@ -3161,6 +3351,7 @@ def load_and_apply_configuration(initial_load=False, config_file_override=None):
         admin_server_config = new_admin_server_config
         timelapse_config = new_timelapse_config
         configure_profiler(global_config)
+        configure_image_job_slots(global_config)
         configure_mqtt_manager(global_config)
 
     # Update cameras_config and manage camera threads
@@ -3196,7 +3387,7 @@ def manage_camera_threads():
             and managed_camera_config != current_camera_config
         )
         disabled = bool(
-            current_camera_config and current_camera_config.get("disabled", False)
+            current_camera_config and camera_capture_paused(current_camera_config)
         )
         if cam_name not in current_camera_names or disabled or config_changed:
             reason = "changed" if config_changed else "removed or disabled"
@@ -3233,7 +3424,7 @@ def manage_camera_threads():
     # Start threads for new or enabled cameras
     for cam_name, cam_conf in cameras_config.items():
         if (
-            cam_conf.get("disabled", False)
+            camera_capture_paused(cam_conf)
             or cam_conf.get("source") == "external_website"
         ):
             continue
@@ -3472,8 +3663,10 @@ def launch_workflow_loop():
                 )
         except Exception as exc:
             logger.warning("Launch workflow run failed: %s", exc, exc_info=True)
-        interval_s = int(workflow_config.get("refresh_interval_s") or 300)
-        interruptible_sleep(max(10, interval_s), exit_event)
+        # Check often so actions (e.g. start recording 60 s before launch)
+        # fire on time; the schedule itself is downloaded at most every
+        # refresh_interval_s (see launch_workflow._fetch_schedule_url).
+        interruptible_sleep(LAUNCH_WORKFLOW_TICK_S, exit_event)
 
 
 def frequent_timelapse_scheduler_loop():
@@ -3706,6 +3899,7 @@ def timelapse_loop():
                     max_height=daily_cfg.get("max_height"),
                     log_max_bytes=global_config.get("log_max_bytes", 10000000),
                     log_backup_count=global_config.get("log_backup_count", 5),
+                    target_size_mb=daily_cfg.get("target_size_MB"),
                 )
                 logging.info(f"ffmpeg ran. Result is {result}")
                 if result:
@@ -3825,17 +4019,23 @@ def cleanup_stale_timelapse_artifacts(day_dir: str, dry_run: bool = False) -> in
     removed = 0
     daily_path = _daily_timelapse_path(day_dir)
 
-    stale_patterns = [
-        os.path.join(day_dir, ".*.tmp.*"),
-        os.path.join(day_dir, "*.tmp.*"),
-    ]
+    # One directory listing (names only) instead of a glob per pattern: day
+    # folders hold thousands of photos, and this runs for every day folder
+    # at startup.
     date_name = os.path.basename(os.path.normpath(day_dir))
-    for extension in TIMELAPSE_VIDEO_EXTENSIONS:
-        stale_patterns.append(os.path.join(day_dir, f"{date_name}.{extension}"))
+    timelapse_names = {f"{date_name}.{ext}" for ext in TIMELAPSE_VIDEO_EXTENSIONS}
+    candidates = []
+    try:
+        with os.scandir(day_dir) as entries:
+            for entry in entries:
+                if entry.name in timelapse_names or fnmatch.fnmatchcase(
+                    entry.name, "*.tmp.*"
+                ):
+                    candidates.append(entry.path)
+    except OSError:
+        return 0
 
-    for path in sorted(
-        {path for pattern in stale_patterns for path in glob.glob(pattern)}
-    ):
+    for path in sorted(candidates):
         if not os.path.isfile(path):
             continue
         if daily_path and os.path.abspath(path) == os.path.abspath(daily_path):
@@ -3888,9 +4088,14 @@ def _today_date_for_config() -> date:
 
 
 def _day_dir_has_snapshots(day_dir: str) -> bool:
-    for pattern in ("*.jpg", "*.jpeg", "*.JPG", "*.JPEG"):
-        if glob.glob(os.path.join(day_dir, pattern)):
-            return True
+    # Stops at the first photo instead of listing the whole folder per pattern.
+    try:
+        with os.scandir(day_dir) as entries:
+            for entry in entries:
+                if entry.name.lower().endswith((".jpg", ".jpeg")):
+                    return True
+    except OSError:
+        return False
     return False
 
 

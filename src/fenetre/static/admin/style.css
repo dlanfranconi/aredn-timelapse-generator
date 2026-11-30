@@ -658,6 +658,73 @@ h1 {
     padding: 8px 10px;
 }
 
+.camera-enabled-toggle {
+    align-items: center;
+    cursor: pointer;
+    display: inline-flex;
+    gap: 6px;
+    position: relative;
+    user-select: none;
+}
+
+.quick-settings .camera-order-row .camera-enabled-toggle input {
+    height: 1px;
+    margin: 0;
+    min-width: 0;
+    opacity: 0;
+    overflow: hidden;
+    padding: 0;
+    pointer-events: none;
+    position: absolute;
+    width: 1px;
+}
+
+.camera-enabled-track {
+    background: #bbb;
+    border-radius: 11px;
+    display: inline-block;
+    height: 22px;
+    position: relative;
+    transition: background 0.15s;
+    width: 40px;
+}
+
+.camera-enabled-track::after {
+    background: #fff;
+    border-radius: 50%;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+    content: "";
+    height: 18px;
+    left: 2px;
+    position: absolute;
+    top: 2px;
+    transition: left 0.15s;
+    width: 18px;
+}
+
+.camera-enabled-toggle input:checked + .camera-enabled-track {
+    background: #28a745;
+}
+
+.camera-enabled-toggle input:checked + .camera-enabled-track::after {
+    left: 20px;
+}
+
+.camera-enabled-toggle input:focus-visible + .camera-enabled-track {
+    outline: 2px solid #007bff;
+    outline-offset: 2px;
+}
+
+.camera-enabled-toggle input:disabled + .camera-enabled-track {
+    opacity: 0.5;
+}
+
+.camera-enabled-text {
+    color: #555;
+    font-size: 0.85em;
+    min-width: 2em;
+}
+
 .camera-order-name {
     min-width: 0;
     overflow-wrap: anywhere;
@@ -669,8 +736,38 @@ h1 {
     margin-top: 2px;
 }
 
-.camera-order-row button {
+.quick-settings .camera-order-row .camera-order-handle {
     min-width: 38px;
+    padding: 4px 8px;
+    border: 1px solid #ccc;
+    border-radius: 4px;
+    background: #f4f4f4;
+    color: #555;
+    font-size: 1.1em;
+    line-height: 1;
+    letter-spacing: 0;
+    cursor: grab;
+    touch-action: none;
+}
+
+.quick-settings .camera-order-row .camera-order-handle:hover,
+.quick-settings .camera-order-row .camera-order-handle:focus-visible {
+    background: #e8e8e8;
+    color: #222;
+}
+
+.camera-order-list.reordering,
+.camera-order-list.reordering .camera-order-handle {
+    cursor: grabbing;
+    user-select: none;
+}
+
+.camera-order-row.dragging {
+    background: #eef5ff;
+    border-color: #7aa7e6;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+    position: relative;
+    z-index: 1;
 }
 
 .modal[hidden] {
@@ -1307,4 +1404,196 @@ h1 {
     text-align: center;
     font-size: 0.8em;
     color: #888;
+}
+
+.camera-state-tag {
+    display: inline-block;
+    margin-left: 8px;
+    padding: 0 6px;
+    border-radius: 3px;
+    font-size: 0.8em;
+    font-weight: 600;
+    vertical-align: middle;
+}
+.camera-state-tag.maintenance {
+    color: #6b4e00;
+    background-color: #fff3cd;
+    border: 1px solid #e0c36b;
+}
+.camera-state-tag.disabled {
+    color: #555;
+    background-color: #eee;
+    border: 1px solid #ccc;
+}
+
+/* System panel */
+.system-updated {
+    color: #666;
+    font-size: 0.85em;
+}
+
+.system-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 10px;
+}
+
+.system-card {
+    display: grid;
+    gap: 4px;
+    align-content: start;
+    padding: 10px;
+    border: 1px solid #ddd;
+    border-radius: 4px;
+    background: #fff;
+    min-width: 0;
+}
+
+.system-card small {
+    color: #666;
+}
+
+.system-label {
+    color: #555;
+    font-size: 0.8rem;
+    font-weight: bold;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+}
+
+.system-value {
+    font-size: 1.35rem;
+    font-weight: bold;
+}
+
+.system-alert {
+    color: #b02a37;
+}
+
+.system-meter {
+    height: 6px;
+    border-radius: 3px;
+    background: #e9ecef;
+    overflow: hidden;
+}
+
+.system-meter span {
+    display: block;
+    height: 100%;
+    background: #28a745;
+}
+
+.system-meter.level-warn span {
+    background: #e0a800;
+}
+
+.system-meter.level-high span {
+    background: #dc3545;
+}
+
+.system-spark {
+    width: 100%;
+    height: 34px;
+    display: block;
+}
+
+.system-spark polyline {
+    fill: none;
+    stroke: #007bff;
+    stroke-width: 1.5;
+    vector-effect: non-scaling-stroke;
+}
+
+.system-facts {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 3px;
+}
+
+.system-facts li {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.system-facts span {
+    color: #555;
+}
+
+.system-processes {
+    margin-top: 10px;
+}
+
+.system-processes summary {
+    cursor: pointer;
+    color: #0056b3;
+}
+
+.system-processes table {
+    width: 100%;
+    margin-top: 6px;
+    border-collapse: collapse;
+    font-size: 0.9em;
+}
+
+.system-processes th,
+.system-processes td {
+    padding: 4px 6px;
+    border-bottom: 1px solid #e5e5e5;
+    text-align: left;
+}
+
+.system-processes td:nth-child(n+2),
+.system-processes th:nth-child(n+2) {
+    text-align: right;
+}
+
+.storage-as-of {
+    color: #666;
+}
+
+/* Collapsible panels */
+.quick-settings h2 .section-collapse-toggle,
+.quick-settings .section-collapse-toggle {
+    all: unset;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font: inherit;
+    color: inherit;
+}
+
+.section-collapse-toggle:focus-visible {
+    outline: 2px solid #007bff;
+    outline-offset: 2px;
+    border-radius: 3px;
+}
+
+.section-chevron {
+    display: inline-block;
+    width: 0;
+    height: 0;
+    border-left: 6px solid transparent;
+    border-right: 6px solid transparent;
+    border-top: 8px solid #555;
+    transition: transform 0.15s;
+}
+
+.section-collapsed .section-chevron {
+    transform: rotate(-90deg);
+}
+
+section.section-collapsed > :not(.section-header):not(h2) {
+    display: none !important;
+}
+
+section.section-collapsed > .section-header > :not(h2) {
+    display: none !important;
+}
+
+section.section-collapsed > .section-header {
+    margin-bottom: 0;
 }

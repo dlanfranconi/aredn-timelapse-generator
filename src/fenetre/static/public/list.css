@@ -596,6 +596,31 @@ body.dark-mode .camera-metadata {
 }
 .status.online { background-color: #28a745; }
 .status.offline { background-color: #dc3545; }
+.status.maintenance { background-color: #e0a800; }
+
+.maintenance-note {
+    display: inline-block;
+    margin-top: 3px;
+    padding: 2px 8px;
+    border-radius: 4px;
+    font-size: 0.85em;
+    font-weight: 600;
+    color: #6b4e00;
+    background-color: #fff3cd;
+    border: 1px solid #e0c36b;
+}
+.maintenance-note[hidden] {
+    display: none;
+}
+body.dark-mode .maintenance-note {
+    color: #ffe08a;
+    background-color: #3d3315;
+    border-color: #806a2a;
+}
+.camera-item.maintenance .camera-header img {
+    filter: grayscale(60%);
+    opacity: 0.85;
+}
 
 .ptz-presets {
     display: flex;

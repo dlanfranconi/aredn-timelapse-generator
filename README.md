@@ -202,6 +202,25 @@ cameras:
 
 Older configs with `public: false` are treated as `visibility: authenticated`.
 
+### Maintenance Mode
+
+When a camera is temporarily offline (tower work, a swap, a dead radio link), open it in the admin dashboard with **Edit Selected Camera** and tick **Down for maintenance**, optionally with a note. Fenetre then:
+
+- stops capturing from it and stops building its timelapses,
+- keeps it on the main page (following its normal visibility) showing its last snapshot, an amber status dot, and a "Down for maintenance" badge with your note,
+- keeps its past timelapses browsable, and drops its live view from go2rtc.
+
+Untick the box to resume. The same thing in `config.yaml`:
+
+```yaml
+cameras:
+  north-ridge:
+    maintenance: true
+    maintenance_note: Back after the tower work on Dec 5
+```
+
+`disabled: true` (the On/Off switch on each camera row in the admin page) also stops captures, but without the badge. Use `visibility: hidden` to remove a camera from the main page entirely.
+
 ### Map Location Privacy
 
 By default, a camera's exact coordinates are never shown on the public map. Instead it draws a 1200m-radius circle around a randomly jittered center point, so the camera's real location stays inside the circle without being pinpointed. This is controlled per-camera from the guided camera editor's "Show approximate location only" toggle, or directly in config:
@@ -496,6 +515,25 @@ global:
     discovery_prefix: homeassistant
 ```
 
+## Daily Timelapse Size
+
+Daily archive timelapses are capped at roughly `timelapse.daily_timelapse.target_size_MB` (default `20`) so they stay watchable over slow AREDN mesh links. Fenetre works out the clip length from the day's frame count and framerate and adds a matching `-maxrate`/`-bufsize` to the encoder options. Quality settings such as `-crf` still apply, so quiet days come out smaller than the target and only busy days get capped. Any `-maxrate`/`-bufsize` already in `ffmpeg_options` is replaced. Set `target_size_MB: 0` to turn the cap off. Hardware encoders (`h264_v4l2m2m`) are left alone.
+
+```yaml
+timelapse:
+  daily_timelapse:
+    target_size_MB: 20
+```
+
+## Memory Use With Many Cameras
+
+Each capture of a 4K camera briefly needs ~130 MB while it is decoded, post-processed and saved. `global.max_concurrent_image_jobs` (default `4`) caps how many cameras do that at once; network fetches are not counted, so slow mesh cameras still download in parallel. On small shared hosts, `2` keeps the peak lower at the cost of a little capture latency.
+
+```yaml
+global:
+  max_concurrent_image_jobs: 4
+```
+
 ## Storage Management
 
 Storage limits are enforced in two passes when `global.storage_management.enabled` is true:
@@ -697,9 +735,34 @@ Fenetre uses the camera-local time window derived from `global.timezone` for Reo
 
 The admin Launch Automation panel includes a Reolink test utility on each Reolink launch-camera card. Use it to dry-run `SetManualRec`, start a short test recording, stop manual recording, and search/download a recent file before trusting an unattended launch capture. Most Reolink cameras use `API protocol: HTTP` and `HTTP port: 80` for `/cgi-bin/api.cgi`, even when the snapshot URL uses HTTPS. If `SetManualRec` returns `not support`, disable `Trigger manual recording` and use Reolink as download-only for existing SD/NVR recordings, or switch that camera to `Local HD RTSP recording`.
 
+Some Reolink models, including the RLC-811A, answer `SetManualRec` with `not support`. For those, set `record.record_method: schedule`: at the start of the launch window Fenetre switches on the continuous (`TIMING`) row of the camera's SD-card recording schedule with `SetRecV20`, switches it off again at the end, and then downloads the window. Motion and AI recording rows are left as they were, so the card is only written continuously during launches. Downloads are streamed to disk, remuxed for browser playback, and saved as `-01`, `-02`, ... when the camera split the window into several files. Reolink launch requests follow the camera's `verify_ssl` setting (default off), like snapshot capture, so self-signed HTTPS cameras work.
+
+A camera can be in more than one plan. A practical setup on a congested mesh is a plan that records every camera's low-bandwidth sub stream live with `local_rtsp` (set `record.rtsp_url` to the sub stream) as a guaranteed copy, plus a second plan matching the same launches that pulls the full-resolution Reolink SD recordings afterwards:
+
+```yaml
+global:
+  launch_workflow:
+    plans:
+      vandenberg-spacex-sd:
+        match:
+          locations: [Vandenberg]
+        pre_seconds: 60
+        post_seconds: 300
+        cameras:
+          RLC811A-Launch:
+            record:
+              vendor: reolink
+              record_method: schedule
+              stream_type: main
+              download_path: /srv/fenetre/data/launches/{launch_id}/{launch_id}-{camera}-sd.mp4
+              download_delay_seconds: 120
+```
+
 ### Local RTSP Launch Recording
 
 For Sunba PTZ cameras and other cameras without a verified recording API, choose `Recording API: Local HD RTSP recording` in the Launch Automation admin panel, or set `record.vendor: local_rtsp`. Fenetre starts `ffmpeg` on the server at the pre-launch time and writes the camera's high-definition `rtsp_url` directly under the normal launch recording folder. It does not use `ptz_rtsp_url` unless you explicitly set `record.rtsp_url`.
+
+The recording keeps the camera's audio when the stream has any (Reolink cameras with audio enabled do), converted to AAC so it fits in the MP4; the video is copied as-is. Cameras without audio still record video. Set `record.audio: false` to leave audio out, or `record.audio_bitrate` (default `96k`) to change its quality.
 
 ```yaml
 global:

@@ -27,7 +27,6 @@ This file tracks current follow-up work for the AREDN/IP camera server fork. Old
 
 ## Operations
 
-- Add an admin maintenance mode indicator for hidden cameras.
 - Add documented reverse-proxy examples that preserve Fenetre auth and do not expose `/srv/fenetre/data` directly.
 
 ## Security
@@ -36,3 +35,9 @@ This file tracks current follow-up work for the AREDN/IP camera server fork. Old
 - `admin`-role camera scoping (PTZ lock, image-profile actions) currently reuses a user's `ptz_cameras` list, since there's no dedicated per-camera assignment field in the data model. A proper `assigned_cameras` list would be cleaner and let PTZ access and general camera-management access vary independently.
 - Admin login brute-force throttling is in-process/in-memory only; resets on restart and doesn't share state across multiple worker processes. Fine for this app's single-instance deployment model, but worth revisiting if that ever changes.
 - CI workflow pins third-party GitHub Actions to major-version tags (`@v4`) rather than commit SHAs; consider pinning to SHAs for stronger supply-chain guarantees if the maintenance overhead is worth it.
+- Launch landing clips: for matched launches, fetch the LL2 detail endpoint
+  (`/launches/<id>/`, one call per launch) and, when
+  `rocket.launcher_stage[].landing.type` is RTLS (LZ-4 at Vandenberg), add a
+  second recording segment around the `Stage 1 Landing` timeline entry
+  (~T+6:30 to T+9:30) instead of one long window. Droneship (ASDS) landings
+  aren't visible from the cameras, so they keep a liftoff-only clip.

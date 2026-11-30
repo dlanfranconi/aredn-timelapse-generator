@@ -2,6 +2,137 @@
 
 All notable changes to aredn-timelapse-server are documented in this file.
 
+## [2.2.0] - 2026-11-29
+
+### Fixed
+
+- `local_rtsp` launch recordings were lost entirely if ffmpeg was killed
+  or the container restarted mid-launch (a plain MP4 is unreadable until
+  its index is written at the end), and a dropped RTSP session ended the
+  recording for the rest of the window. Recordings are now written as
+  fragmented MP4 (playable up to the last second written), converted to a
+  regular MP4 after the window, ffmpeg gives up on a stalled stream after
+  `record.rtsp_timeout_s` (default 20 s), and a recorder that ends early is
+  restarted as `-part2.mp4`, `-part3.mp4`, ... for the rest of the window.
+  A recorder whose file stops growing for 45 s is restarted too (on a
+  congested mesh link the RTSP session can stay open with no video
+  arriving), and restart parts that never got any video are removed.
+- Reolink SD-card downloads are streamed to disk (they were held in memory,
+  which a long continuous recording could push past the container limit),
+  remuxed to faststart MP4, and stay due for 6 h after the launch window
+  instead of 1 h so slow one-at-a-time pulls over the mesh don't expire.
+  Reolink launch requests also follow the camera's `verify_ssl` (default
+  off, like snapshot capture), so self-signed HTTPS cameras work.
+
+- Launch actions could fire up to `refresh_interval_s` late (15 min on
+  the production config), so a recording meant to start 60 s before
+  launch could miss it. Due actions are now checked every 15 s; the
+  schedule is still downloaded at most once per `refresh_interval_s`,
+  cached on disk (`launch_schedule_cache.json`), shared with the
+  dashboard preview, and reused when a download fails or times out
+  instead of aborting the whole run.
+- Setup actions (aim, pause tour, start recording) are skipped once the
+  launch window is over, wrap-up actions after an hour, and a failing
+  action is retried at most 3 times instead of forever.
+- Startup took about 3 minutes on a large archive before the archive,
+  timelapse and launch threads started, because the stale-file cleanup
+  globbed every day folder twice (a full listing of every photo). It now
+  lists each folder once, the "has photos" check stops at the first JPEG,
+  the scan runs in the background, and the launch workflow thread starts
+  right away.
+- Launch automation silently stopped working when its state file was left
+  empty (e.g. the process was killed mid-save): every run failed to parse
+  it, so no launch was scheduled or recorded and Past Launches stayed
+  empty. An unreadable state file is now set aside with a warning, and
+  the file is written atomically.
+- The admin Storage panel took 30+ s on large archives (it walked every
+  file twice). It now walks once in the background, caches the result for
+  10 minutes, shows the last count immediately, and Refresh recounts.
+- The timelapse player loaded hls.js `@latest` from a CDN on every view;
+  it's now pinned and only loaded for HLS playlists that need it.
+- The Previous Timelapses dropdown was slow to appear. Every open page
+  asked for all cameras' archive lists on load and again every minute, and
+  each request listed whole day folders (thousands of JPEGs) on disk. The
+  page now fetches a camera's list only when its card is opened and keeps
+  it for 15 minutes without resetting an open dropdown; the server checks
+  only the possible `<date>.<ext>` file names and caches each camera's list
+  for 5 minutes (refreshed at once when a new day folder appears).
+- Saving a camera from the guided Edit Camera dialog no longer clears its
+  `disabled` flag (the dialog has no Disabled control, so it was dropped).
+- Public camera page rendering blank. The page loaded Leaflet and
+  Leaflet.markercluster from unpkg without a version, and
+  Leaflet.markercluster 2.0.0 (published 2026-11-25) is an ES module that
+  fails as a classic `<script>`, so `list.js` stopped before drawing any
+  cameras. Both libraries are now pinned (`leaflet@1.9.4`,
+  `leaflet.markercluster@1.5.3`), and the page falls back to unclustered
+  map markers if the clustering plugin is ever unavailable.
+- The archiver no longer re-encodes short days' daily timelapses forever.
+  It used to count a timelapse as present only if it was over 1 MiB, so a
+  day with few photos (a camera that was offline most of the day) produced
+  a valid but small video, looked "missing", and was re-queued and
+  re-encoded on every archive pass (~every 13 minutes), keeping CPU and
+  disk busy and never archiving the day. Any non-empty file now counts.
+
+### Added
+
+- `record.record_method: schedule` for Reolink cameras without
+  `SetManualRec` (e.g. RLC-811A): the launch turns on the continuous row of
+  the camera's SD-card schedule at the start of the window and off at the
+  end, leaving motion/AI recording untouched, then downloads the window.
+- Launch recordings (`local_rtsp`) now include the camera's audio,
+  converted to AAC; `record.audio: false` turns it off.
+- Timelapses and launch recordings open in the player page, which has a
+  Back button (to the camera list or launch dashboard you came from) and
+  a Download link, instead of a bare video URL with no way back.
+- The admin page's System, Storage, Cameras and Launch Automation panels
+  can be collapsed from their headings; the choice is remembered in the
+  browser, and the System panel stops polling while collapsed.
+- System panel at the top of the admin page, refreshed every 5 s while
+  the tab is visible: container CPU and memory (against the Docker limit,
+  with 5-minute trend lines and out-of-memory kill count), host free RAM
+  and load, cameras capturing, image-job slots in use, running encodes,
+  timelapse queue length, and the top processes in the container. Backed
+  by `GET /api/system/stats` (cgroup v2 and /proc; no new dependencies).
+- Camera maintenance mode. **Down for maintenance** (with an optional note)
+  in the admin camera editor, or `maintenance: true` / `maintenance_note`
+  in `config.yaml`, pauses a camera's captures and timelapses while keeping
+  it on the main page with its last snapshot and a "Down for maintenance"
+  badge. Its past timelapses stay browsable; its go2rtc live view is
+  dropped. The admin camera list tags maintenance and disabled cameras.
+- `timelapse.daily_timelapse.target_size_MB` (default `20`) caps each daily
+  timelapse's peak bitrate from the day's frame count so the file lands at
+  or under that size, keeping archive clips watchable over the mesh.
+  `0` disables it.
+
+- Memory blow-ups with many high-resolution cameras. Every camera thread
+  decoded, post-processed and saved its full-resolution frame at the same
+  time (a 4K frame peaks at ~130 MB through that pipeline), and each thread
+  then held that frame through its sleep only to compute SSIM on a 50x50
+  crop. With ~27 cameras that pushed the process past 2 GB within seconds
+  of startup. Now:
+  - `global.max_concurrent_image_jobs` (default `4`) bounds how many cameras
+    work on a decoded frame at once. Network fetches stay outside the limit,
+    so slow mesh downloads still run in parallel.
+  - Camera threads keep only the small SSIM reference between captures and
+    drop the full frame once it is saved.
+
+### Changed
+
+- The admin page's raw config editor is now collapsed behind a Show button,
+  starts with every section collapsed, and no longer repeats the cameras
+  and users sections, which have their own guided editors. Saving from it
+  keeps cameras and users exactly as loaded.
+- Camera order in the admin page is set by dragging a handle on the right
+  of each row (mouse or touch; arrow keys on a focused handle) instead of
+  Up/Down buttons.
+- Each camera row in the admin page has an On/Off switch that sets or clears
+  `disabled: true` and saves immediately (new `PUT
+  /api/camera/<name>/enabled`).
+- The Docker image sets `MALLOC_ARENA_MAX=2` to limit glibc malloc arena
+  fragmentation across the per-camera capture threads. Measured with 12
+  concurrent 4K captures: 1121 MB peak before, 445 MB with this plus the
+  default image-job limit.
+
 ## [2.1.2] - 2026-09-03
 
 ### Changed

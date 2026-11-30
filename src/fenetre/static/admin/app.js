@@ -153,6 +153,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const newCameraRtspTemplate = document.getElementById('newCameraRtspTemplate');
     const newCameraCaptureSource = document.getElementById('newCameraCaptureSource');
     const newCameraVisibility = document.getElementById('newCameraVisibility');
+    const newCameraMaintenanceNote = document.getElementById('newCameraMaintenanceNote');
     const newCameraUrl = document.getElementById('newCameraUrl');
     const newCameraSnapshotUsername = document.getElementById('newCameraSnapshotUsername');
     const newCameraSnapshotPassword = document.getElementById('newCameraSnapshotPassword');
@@ -296,18 +297,131 @@ document.addEventListener('DOMContentLoaded', () => {
     });
     sortCameraOrderBtn.addEventListener('click', sortCameraOrderByName);
     saveCameraOrderBtn.addEventListener('click', saveCameraOrder);
-    cameraOrderList.addEventListener('click', event => {
-        const button = event.target.closest('button[data-order-action]');
-        if (!button) {
+    // Drag-to-reorder via the handle on the right of each row. Pointer
+    // events (not HTML5 drag-and-drop) so it also works on touch screens.
+    let cameraOrderDrag = null;
+
+    function finishCameraOrderDrag() {
+        if (!cameraOrderDrag) {
             return;
         }
-        moveCameraOrder(button.dataset.camera, button.dataset.orderAction);
+        const { row } = cameraOrderDrag;
+        cameraOrderDrag = null;
+        row.classList.remove('dragging');
+        cameraOrderList.classList.remove('reordering');
+        const newOrder = Array.from(cameraOrderList.querySelectorAll('.camera-order-row'))
+            .map(item => item.dataset.camera);
+        if (newOrder.join('\n') !== currentCameraOrder.join('\n')) {
+            currentCameraOrder = newOrder;
+            renderCameraOrderList(true);
+        }
+    }
+
+    cameraOrderList.addEventListener('pointerdown', event => {
+        const handle = event.target.closest('.camera-order-handle');
+        if (!handle || event.button > 0) {
+            return;
+        }
+        event.preventDefault();
+        const row = handle.closest('.camera-order-row');
+        handle.setPointerCapture(event.pointerId);
+        cameraOrderDrag = { row, pointerId: event.pointerId };
+        row.classList.add('dragging');
+        cameraOrderList.classList.add('reordering');
+    });
+
+    cameraOrderList.addEventListener('pointermove', event => {
+        if (!cameraOrderDrag || event.pointerId !== cameraOrderDrag.pointerId) {
+            return;
+        }
+        const { row } = cameraOrderDrag;
+        const y = event.clientY;
+        const others = Array.from(cameraOrderList.querySelectorAll('.camera-order-row'))
+            .filter(item => item !== row);
+        const before = others.find(item => {
+            const rect = item.getBoundingClientRect();
+            return y < rect.top + rect.height / 2;
+        });
+        if (before) {
+            if (row.nextElementSibling !== before) {
+                cameraOrderList.insertBefore(row, before);
+            }
+        } else if (cameraOrderList.lastElementChild !== row) {
+            cameraOrderList.appendChild(row);
+        }
+        // Scroll the page while dragging near the top/bottom edge, for long lists.
+        const edge = 60;
+        if (y < edge) {
+            window.scrollBy(0, -12);
+        } else if (y > window.innerHeight - edge) {
+            window.scrollBy(0, 12);
+        }
+    });
+
+    cameraOrderList.addEventListener('pointerup', finishCameraOrderDrag);
+    cameraOrderList.addEventListener('pointercancel', finishCameraOrderDrag);
+
+    cameraOrderList.addEventListener('change', async event => {
+        const input = event.target.closest('.camera-enabled-toggle input');
+        if (!input) {
+            return;
+        }
+        const cameraName = input.dataset.camera;
+        const enabled = input.checked;
+        input.disabled = true;
+        setStatus(`${enabled ? 'Enabling' : 'Disabling'} ${cameraName}...`, 'info');
+        try {
+            const response = await fetch(`/api/camera/${encodeURIComponent(cameraName)}/enabled`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ enabled }),
+            });
+            const result = await response.json().catch(() => ({}));
+            if (!response.ok) {
+                throw new Error(result.error || `HTTP error! status: ${response.status}`);
+            }
+            // Update the local copy instead of reloading the whole config, so
+            // an unsaved drag-reorder isn't thrown away.
+            const camera = loadedConfigData && loadedConfigData.cameras && loadedConfigData.cameras[cameraName];
+            if (camera) {
+                if (enabled) {
+                    delete camera.disabled;
+                } else {
+                    camera.disabled = true;
+                }
+            }
+            if (result.config_version) {
+                loadedConfigVersion = result.config_version;
+            }
+            const orderDirty = !saveCameraOrderBtn.disabled;
+            renderCameraOrderList(orderDirty);
+            setStatus((result.message || 'Camera updated.') + configWriteDetails(result), 'success');
+        } catch (error) {
+            input.checked = !enabled;
+            input.disabled = false;
+            setStatus(`Error updating ${cameraName}: ${error.message}`, 'error');
+        }
+    });
+
+    cameraOrderList.addEventListener('keydown', event => {
+        const handle = event.target.closest('.camera-order-handle');
+        if (!handle || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) {
+            return;
+        }
+        event.preventDefault();
+        const cameraName = handle.dataset.camera;
+        moveCameraOrder(cameraName, event.key === 'ArrowUp' ? 'up' : 'down');
+        const moved = Array.from(cameraOrderList.querySelectorAll('.camera-order-handle'))
+            .find(item => item.dataset.camera === cameraName);
+        if (moved) {
+            moved.focus();
+        }
     });
     closeAddCameraModalBtn.addEventListener('click', () => hideModal(addCameraModal));
     manageUsersBtn.addEventListener('click', openUserManager);
     closeUserModalBtn.addEventListener('click', () => hideModal(userModal));
     closePasswordModalBtn.addEventListener('click', () => hideModal(passwordModal));
-    refreshStorageBtn.addEventListener('click', loadStorageSummary);
+    refreshStorageBtn.addEventListener('click', () => loadStorageSummary(true));
     previewMediaDirBtn.addEventListener('click', () => submitMediaLocation(true));
     relocateMediaDirBtn.addEventListener('click', () => submitMediaLocation(false));
     previewLaunchWorkflowBtn.addEventListener('click', previewLaunchWorkflow);
@@ -512,17 +626,301 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
-    async function loadStorageSummary() {
-        storageSummary.textContent = 'Loading storage usage...';
+    // --- System panel: container CPU/memory, host memory, fenetre work ---
+    const systemSummary = document.getElementById('systemSummary');
+    const systemUpdated = document.getElementById('systemUpdated');
+    const SYSTEM_POLL_MS = 5000;
+    const SYSTEM_HISTORY = 60; // 5 minutes at 5 s
+    const systemHistory = { cpu: [], memory: [] };
+    let systemPollTimer = null;
+    let systemPolling = false;
+
+    function sparkline(values, max, label) {
+        const width = 160;
+        const height = 34;
+        if (values.length < 2 || !(max > 0)) {
+            return '';
+        }
+        const step = width / (SYSTEM_HISTORY - 1);
+        const offset = (SYSTEM_HISTORY - values.length) * step;
+        const points = values.map((value, index) => {
+            const y = height - 2 - Math.min(1, Math.max(0, value / max)) * (height - 4);
+            return `${(offset + index * step).toFixed(1)},${y.toFixed(1)}`;
+        }).join(' ');
+        return `<svg class="system-spark" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="${escapeHtml(label)}"><polyline points="${points}" /></svg>`;
+    }
+
+    function levelClass(fraction) {
+        if (fraction >= 0.9) return 'level-high';
+        if (fraction >= 0.75) return 'level-warn';
+        return 'level-ok';
+    }
+
+    function meter(fraction) {
+        const pct = Math.round(Math.min(1, Math.max(0, fraction)) * 100);
+        return `<div class="system-meter ${levelClass(fraction)}"><span style="width:${pct}%"></span></div>`;
+    }
+
+    function formatUptime(seconds) {
+        if (!Number.isFinite(seconds)) return '';
+        const days = Math.floor(seconds / 86400);
+        const hours = Math.floor((seconds % 86400) / 3600);
+        const minutes = Math.floor((seconds % 3600) / 60);
+        if (days) return `${days}d ${hours}h`;
+        if (hours) return `${hours}h ${minutes}m`;
+        return `${minutes}m`;
+    }
+
+    function renderSystemStats(data) {
+        const cpu = data.cpu || {};
+        const memory = data.memory;
+        const host = data.host || {};
+        const hostMemory = host.memory;
+        const runtime = data.runtime || {};
+        const cores = cpu.limit_cores || cpu.host_cores || 1;
+        const cpuMax = cores * 100;
+
+        if (Number.isFinite(cpu.percent)) {
+            systemHistory.cpu.push(cpu.percent);
+        }
+        if (memory && Number.isFinite(memory.used_bytes)) {
+            systemHistory.memory.push(memory.used_bytes);
+        }
+        Object.values(systemHistory).forEach(list => {
+            while (list.length > SYSTEM_HISTORY) list.shift();
+        });
+
+        const cards = [];
+        if (Number.isFinite(cpu.percent)) {
+            const coreText = cpu.limit_cores
+                ? `limit ${cpu.limit_cores.toFixed(1)} cores`
+                : `${cpu.host_cores} cores`;
+            cards.push(`
+                <div class="system-card">
+                    <div class="system-label">CPU</div>
+                    <div class="system-value">${cpu.percent.toFixed(0)}%</div>
+                    <small>100% = one core · ${escapeHtml(coreText)}</small>
+                    ${meter(cpu.percent / cpuMax)}
+                    ${sparkline(systemHistory.cpu, Math.min(cpuMax, Math.max(100, ...systemHistory.cpu) * 1.2), 'CPU over the last 5 minutes')}
+                </div>`);
+        }
+        if (memory) {
+            const limit = memory.limit_bytes;
+            const fraction = limit ? memory.used_bytes / limit : 0;
+            const limitText = limit ? ` of ${formatBytes(limit)}` : ' (no limit)';
+            const oom = memory.oom_kills ? ` · <strong class="system-alert">${memory.oom_kills} out-of-memory kills</strong>` : '';
+            cards.push(`
+                <div class="system-card">
+                    <div class="system-label">Memory</div>
+                    <div class="system-value">${formatBytes(memory.used_bytes)}</div>
+                    <small>${escapeHtml(limitText)}${limit ? ` · ${Math.round(fraction * 100)}%` : ''}${oom}</small>
+                    ${limit ? meter(fraction) : ''}
+                    ${sparkline(systemHistory.memory, limit || Math.max(...systemHistory.memory) * 1.2, 'Memory over the last 5 minutes')}
+                </div>`);
+        }
+        if (hostMemory) {
+            const usedFraction = 1 - hostMemory.available_bytes / hostMemory.total_bytes;
+            const load = Array.isArray(host.load_average)
+                ? host.load_average.map(value => value.toFixed(2)).join(' / ')
+                : 'n/a';
+            const swapUsed = hostMemory.swap_total_bytes - hostMemory.swap_free_bytes;
+            cards.push(`
+                <div class="system-card">
+                    <div class="system-label">Host</div>
+                    <div class="system-value">${formatBytes(hostMemory.available_bytes)} free</div>
+                    <small>of ${formatBytes(hostMemory.total_bytes)} RAM${swapUsed > 0 ? ` · swap ${formatBytes(swapUsed)}` : ''}</small>
+                    ${meter(usedFraction)}
+                    <small>Load (1/5/15 min): ${escapeHtml(load)} on ${cpu.host_cores} cores</small>
+                </div>`);
+        }
+        if (data.runtime) {
+            const queue = runtime.timelapse_queue;
+            cards.push(`
+                <div class="system-card">
+                    <div class="system-label">Fenetre</div>
+                    <ul class="system-facts">
+                        <li><span>Cameras capturing</span><strong>${runtime.cameras_capturing} / ${runtime.cameras_configured}</strong></li>
+                        <li><span>Image jobs</span><strong>${runtime.image_jobs_active} / ${runtime.image_jobs_limit}</strong></li>
+                        <li><span>Timelapse encodes running</span><strong>${data.encoders_running ?? 0}</strong></li>
+                        <li><span>Live-view streams</span><strong>${data.live_view_streams ?? 0}</strong></li>
+                        <li><span>Timelapse queue</span><strong>${queue === null || queue === undefined ? 'n/a' : queue}</strong></li>
+                        <li><span>Uptime</span><strong>${escapeHtml(formatUptime(runtime.uptime_s))}</strong></li>
+                    </ul>
+                </div>`);
+        }
+
+        const processes = Array.isArray(data.processes) ? data.processes : [];
+        const processRows = processes.map(proc => `
+            <tr><td>${escapeHtml(proc.name)}${proc.role ? ` <small>(${escapeHtml(proc.role)})</small>` : ''}</td><td>${proc.pid}</td><td>${proc.cpu_percent.toFixed(1)}%</td><td>${formatBytes(proc.rss_bytes)}</td></tr>`).join('');
+        const processTable = processRows ? `
+            <details class="system-processes">
+                <summary>Top processes</summary>
+                <table>
+                    <thead><tr><th>Process</th><th>PID</th><th>CPU</th><th>Memory</th></tr></thead>
+                    <tbody>${processRows}</tbody>
+                </table>
+            </details>` : '';
+
+        const wasOpen = systemSummary.querySelector('.system-processes')?.open;
+        systemSummary.innerHTML = `<div class="system-grid">${cards.join('')}</div>${processTable}`;
+        if (wasOpen) {
+            const details = systemSummary.querySelector('.system-processes');
+            if (details) details.open = true;
+        }
+        systemUpdated.textContent = `Updated ${new Date().toLocaleTimeString()}`;
+    }
+
+    async function pollSystemStats() {
+        if (systemPolling) return;
+        systemPolling = true;
         try {
-            const response = await fetch('/api/storage/summary');
-            const data = await response.json();
+            const response = await fetch('/api/system/stats', { cache: 'no-store' });
+            const data = await response.json().catch(() => ({}));
             if (!response.ok) {
                 throw new Error(data.error || `HTTP error! status: ${response.status}`);
             }
-            renderStorageSummary(data);
+            renderSystemStats(data);
+        } catch (error) {
+            systemUpdated.textContent = `Update failed: ${error.message}`;
+        } finally {
+            systemPolling = false;
+        }
+    }
+
+    function startSystemPolling() {
+        if (systemPollTimer || document.hidden) return;
+        if (systemSummary.closest('section')?.classList.contains('section-collapsed')) return;
+        pollSystemStats();
+        systemPollTimer = setInterval(pollSystemStats, SYSTEM_POLL_MS);
+    }
+
+    function stopSystemPolling() {
+        clearInterval(systemPollTimer);
+        systemPollTimer = null;
+    }
+
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden) {
+            stopSystemPolling();
+        } else {
+            startSystemPolling();
+        }
+    });
+    // Collapsible admin panels; which ones are collapsed is remembered per
+    // browser.
+    const COLLAPSED_KEY = 'fenetre-admin-collapsed-sections';
+    function readCollapsed() {
+        try {
+            return new Set(JSON.parse(localStorage.getItem(COLLAPSED_KEY) || '[]'));
+        } catch (error) {
+            return new Set();
+        }
+    }
+    function writeCollapsed(set) {
+        try {
+            localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...set]));
+        } catch (error) {
+            // Storage blocked (private window): collapsing still works for this visit.
+        }
+    }
+    function setSectionCollapsed(section, collapsed) {
+        section.classList.toggle('section-collapsed', collapsed);
+        const toggle = section.querySelector('.section-collapse-toggle');
+        if (toggle) {
+            toggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+        }
+        if (section.dataset.collapsible === 'system') {
+            if (collapsed) {
+                stopSystemPolling();
+            } else {
+                startSystemPolling();
+            }
+        }
+    }
+    (function initCollapsibleSections() {
+        const collapsed = readCollapsed();
+        document.querySelectorAll('section[data-collapsible]').forEach(section => {
+            const heading = section.querySelector('.section-header h2, h2');
+            if (!heading) return;
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'section-collapse-toggle';
+            button.setAttribute('aria-expanded', 'true');
+            button.title = 'Show or hide this panel';
+            button.innerHTML = '<span class="section-chevron" aria-hidden="true"></span>';
+            const label = document.createElement('span');
+            label.textContent = heading.textContent;
+            button.appendChild(label);
+            heading.textContent = '';
+            heading.appendChild(button);
+            button.addEventListener('click', () => {
+                const nowCollapsed = !section.classList.contains('section-collapsed');
+                setSectionCollapsed(section, nowCollapsed);
+                const set = readCollapsed();
+                if (nowCollapsed) {
+                    set.add(section.dataset.collapsible);
+                } else {
+                    set.delete(section.dataset.collapsible);
+                }
+                writeCollapsed(set);
+            });
+            if (collapsed.has(section.dataset.collapsible)) {
+                setSectionCollapsed(section, true);
+            }
+        });
+    })();
+
+    startSystemPolling();
+
+    // The server counts storage in the background (it can take a minute on
+    // large archives) and serves the last result meanwhile; poll until the
+    // count in progress finishes.
+    let storagePollTimer = null;
+
+    async function loadStorageSummary(force = false) {
+        clearTimeout(storagePollTimer);
+        storagePollTimer = null;
+        if (force === true || !storageSummary.dataset.loaded) {
+            storageNote('Calculating storage usage...');
+        }
+        try {
+            const response = await fetch(`/api/storage/summary${force === true ? '?refresh=1' : ''}`, { cache: 'no-store' });
+            const data = await response.json();
+            if (!response.ok && response.status !== 202) {
+                throw new Error(data.error || `HTTP error! status: ${response.status}`);
+            }
+            if (data.computing) {
+                storageNote('Calculating storage usage... large photo archives can take a minute.');
+            } else {
+                renderStorageSummary(data);
+                storageSummary.dataset.loaded = '1';
+                const asOf = data.computed_at ? new Date(data.computed_at).toLocaleTimeString() : '';
+                const note = document.createElement('small');
+                note.className = 'storage-as-of';
+                note.textContent = data.refreshing
+                    ? `Showing the count from ${asOf}; recounting now...`
+                    : (asOf ? `Counted at ${asOf}` : '');
+                storageSummary.appendChild(note);
+            }
+            if (data.computing || data.refreshing) {
+                storagePollTimer = setTimeout(() => loadStorageSummary(false), 3000);
+            }
         } catch (error) {
             storageSummary.textContent = `Storage summary unavailable: ${error.message}`;
+        }
+    }
+
+    function storageNote(text) {
+        if (storageSummary.dataset.loaded) {
+            let note = storageSummary.querySelector('.storage-as-of');
+            if (!note) {
+                note = document.createElement('small');
+                note.className = 'storage-as-of';
+                storageSummary.appendChild(note);
+            }
+            note.textContent = text;
+        } else {
+            storageSummary.textContent = text;
         }
     }
 
@@ -609,7 +1007,7 @@ document.addEventListener('DOMContentLoaded', () => {
             }
             renderMediaLocationResult(data, dryRun);
             if (!dryRun && response.ok) {
-                await loadStorageSummary();
+                await loadStorageSummary(true);
             }
         } catch (error) {
             mediaLocationStatus.classList.add('error');
@@ -1538,24 +1936,43 @@ document.addEventListener('DOMContentLoaded', () => {
             const strong = document.createElement('strong');
             strong.textContent = displayName;
             nameWrap.appendChild(strong);
+            const stateLabel = camera.maintenance === true
+                ? 'maintenance'
+                : (camera.disabled === true ? 'disabled' : '');
+            if (stateLabel) {
+                const tag = document.createElement('span');
+                tag.className = `camera-state-tag ${stateLabel}`;
+                tag.textContent = stateLabel;
+                nameWrap.appendChild(tag);
+            }
             if (displayName !== cameraName) {
                 const small = document.createElement('small');
                 small.textContent = cameraName;
                 nameWrap.appendChild(small);
             }
-            const upButton = document.createElement('button');
-            upButton.type = 'button';
-            upButton.dataset.orderAction = 'up';
-            upButton.dataset.camera = cameraName;
-            upButton.disabled = index === 0;
-            upButton.textContent = 'Up';
-            const downButton = document.createElement('button');
-            downButton.type = 'button';
-            downButton.dataset.orderAction = 'down';
-            downButton.dataset.camera = cameraName;
-            downButton.disabled = index === currentCameraOrder.length - 1;
-            downButton.textContent = 'Down';
-            row.append(nameWrap, upButton, downButton);
+            const handle = document.createElement('button');
+            handle.type = 'button';
+            handle.className = 'camera-order-handle';
+            handle.dataset.camera = cameraName;
+            handle.title = 'Drag to reorder (or focus and use the arrow keys)';
+            handle.setAttribute('aria-label', `Reorder ${displayName}: drag, or use the up and down arrow keys`);
+            handle.innerHTML = '<span aria-hidden="true">&#8942;&#8942;</span>';
+            const toggle = document.createElement('label');
+            toggle.className = 'camera-enabled-toggle';
+            toggle.title = 'Turn captures for this camera on or off (saves immediately)';
+            const toggleInput = document.createElement('input');
+            toggleInput.type = 'checkbox';
+            toggleInput.dataset.camera = cameraName;
+            toggleInput.checked = camera.disabled !== true;
+            toggleInput.setAttribute('aria-label', `${displayName} enabled`);
+            const toggleTrack = document.createElement('span');
+            toggleTrack.className = 'camera-enabled-track';
+            toggleTrack.setAttribute('aria-hidden', 'true');
+            const toggleText = document.createElement('span');
+            toggleText.className = 'camera-enabled-text';
+            toggleText.textContent = toggleInput.checked ? 'On' : 'Off';
+            toggle.append(toggleInput, toggleTrack, toggleText);
+            row.append(nameWrap, toggle, handle);
             cameraOrderList.appendChild(row);
         });
         sortCameraOrderBtn.disabled = false;
@@ -1855,6 +2272,8 @@ document.addEventListener('DOMContentLoaded', () => {
         resetSensitiveInput(newCameraRtspUrl, toggleNewCameraRtspUrlBtn);
         resetSensitiveInput(newCameraPtzRtspUrl, toggleNewCameraPtzRtspUrlBtn);
         setSelectValue('newCameraVisibility', 'public');
+        setCheckboxValue('newCameraMaintenance', false);
+        setInputValue('newCameraMaintenanceNote', '');
         setCheckboxValue('newCameraCacheBust', true);
         setCheckboxValue('newCameraMozjpeg', true);
         setCheckboxValue('newCameraTimelapse', true);
@@ -1970,6 +2389,8 @@ document.addEventListener('DOMContentLoaded', () => {
         setInputValue('newCameraTimeout', camera.timeout_s ?? 15);
         setInputValue('newCameraFailureRetry', camera.capture_failure_interval_s ?? 60);
         setSelectValue('newCameraVisibility', visibilityForCamera(camera));
+        setCheckboxValue('newCameraMaintenance', camera.maintenance === true);
+        setInputValue('newCameraMaintenanceNote', camera.maintenance_note || '');
         setCheckboxValue('newCameraCacheBust', camera.cache_bust !== false);
         setCheckboxValue('newCameraMozjpeg', camera.mozjpeg_optimize === true);
         setCheckboxValue('newCameraTimelapse', camera.timelapse_enabled !== false && camera.generate_timelapse !== false);
@@ -2538,6 +2959,8 @@ document.addEventListener('DOMContentLoaded', () => {
             public: visibility === 'public',
             visibility,
             hidden: visibility === 'hidden',
+            maintenance: checked('newCameraMaintenance'),
+            maintenance_note: checked('newCameraMaintenance') ? newCameraMaintenanceNote.value.trim() : '',
             cache_bust: checked('newCameraCacheBust'),
             gather_metrics: true,
             mozjpeg_optimize: checked('newCameraMozjpeg'),
@@ -2792,11 +3215,27 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
+    // Top-level sections with their own guided editor (Cameras panel, Manage
+    // Users). The raw editor doesn't render them; saveConfiguration() copies
+    // them unchanged from the loaded config so a raw save never drops them.
+    const guidedConfigSections = ['cameras', 'users'];
+
+    // Start every top-level section of the raw editor collapsed so the page
+    // stays short.
+    function collapseTopLevelSection(parentKey, key, legend, content) {
+        if (parentKey !== '') {
+            return;
+        }
+        legend.classList.add('collapsed');
+        content.classList.add('collapsed');
+    }
+
     function renderConfigForm(data, parentElement, parentKey = '') {
         parentElement.innerHTML = ''; // Clear previous form
 
         for (const key in data) {
             if (!data.hasOwnProperty(key)) continue;
+            if (parentKey === '' && guidedConfigSections.includes(key)) continue;
 
             const value = data[key];
             const currentKey = parentKey ? `${parentKey}.${key}` : key;
@@ -2869,6 +3308,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
                 const content = document.createElement('div');
                 content.className = 'collapsible-content';
+                collapseTopLevelSection(parentKey, key, legend, content);
                 fieldset.dataset.key = currentKey;
                 fieldset.dataset.type = 'array';
                 fieldset.dataset.name = key;
@@ -2896,6 +3336,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
                 const content = document.createElement('div');
                 content.className = 'collapsible-content';
+                collapseTopLevelSection(parentKey, key, legend, content);
                 fieldset.dataset.key = currentKey;
                 fieldset.dataset.type = 'object';
                 fieldset.dataset.name = key;
@@ -3266,6 +3707,13 @@ document.addEventListener('DOMContentLoaded', () => {
         if (configData.hasOwnProperty('config') && Object.keys(configData).length === 1) {
             configData = configData.config;
         }
+        // Cameras and users aren't in the raw editor (they have guided
+        // editors); carry them over exactly as loaded.
+        guidedConfigSections.forEach(section => {
+            if (loadedConfigData && Object.prototype.hasOwnProperty.call(loadedConfigData, section)) {
+                configData[section] = structuredClone(loadedConfigData[section]);
+            }
+        });
 
         applySiteInputsToConfig(configData);
         applyLaunchInputsToConfig(configData);
@@ -3401,6 +3849,17 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // Add event listener for collapsible sections
+    const toggleAdvancedConfigBtn = document.getElementById('toggleAdvancedConfigBtn');
+    const advancedConfigBody = document.getElementById('advancedConfigBody');
+    if (toggleAdvancedConfigBtn && advancedConfigBody) {
+        toggleAdvancedConfigBtn.addEventListener('click', () => {
+            const show = advancedConfigBody.hidden;
+            advancedConfigBody.hidden = !show;
+            toggleAdvancedConfigBtn.textContent = show ? 'Hide' : 'Show';
+            toggleAdvancedConfigBtn.setAttribute('aria-expanded', String(show));
+        });
+    }
+
     configFormContainer.addEventListener('click', function(event) {
         if (event.target.classList.contains('collapsible')) {
             event.target.classList.toggle('collapsed');

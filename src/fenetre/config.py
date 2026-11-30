@@ -27,6 +27,8 @@ DEFAULT_FREQUENT_TIMELAPSE_FFMPEG_OPTIONS = (
 DEFAULT_DAILY_TIMELAPSE_FFMPEG_OPTIONS = (
     "-c:v libx264 -preset medium -crf 28 -pix_fmt yuv420p -movflags +faststart"
 )
+DEFAULT_DAILY_TIMELAPSE_TARGET_SIZE_MB = 20
+DEFAULT_MAX_CONCURRENT_IMAGE_JOBS = 4
 
 
 class ConfigError(Exception):
@@ -201,6 +203,7 @@ def _validate_global(cfg: Dict, errors) -> Dict:
         "mqtt",
         "profiler",
         "serialize_background_jobs",
+        "max_concurrent_image_jobs",
         "launch_workflow",
         "rocket_launches",
     }
@@ -304,6 +307,16 @@ def _validate_global(cfg: Dict, errors) -> Dict:
         errors,
         default=5,
         min_value=0,
+    )
+    # How many camera threads may decode/post-process/save full-resolution
+    # frames at once. A 4K frame peaks around 130 MB through that pipeline, so
+    # letting ~30 cameras do it simultaneously spikes past a few GB.
+    out["max_concurrent_image_jobs"] = _int(
+        cfg.get("max_concurrent_image_jobs"),
+        "global.max_concurrent_image_jobs",
+        errors,
+        default=DEFAULT_MAX_CONCURRENT_IMAGE_JOBS,
+        min_value=1,
     )
     serialize_background_jobs = cfg.get("serialize_background_jobs")
     if isinstance(serialize_background_jobs, bool):
@@ -1080,6 +1093,15 @@ def _validate_timelapse(cfg: Dict, errors) -> Dict:
             default=1080,
             min_value=90,
         )
+        # Cap each daily video at roughly this many MB (0 disables) so archive
+        # timelapses stay watchable over slow AREDN mesh links.
+        dt_out["target_size_MB"] = _float(
+            dt.get("target_size_MB"),
+            "timelapse.daily_timelapse.target_size_MB",
+            errors,
+            default=DEFAULT_DAILY_TIMELAPSE_TARGET_SIZE_MB,
+            min_value=0,
+        )
         out["daily_timelapse"] = dt_out
 
     return out
@@ -1371,6 +1393,14 @@ def _validate_cameras(cfg: Dict, errors) -> Dict:
         if cam.get("disabled") is not None:
             cam_out["disabled"] = _bool(
                 cam.get("disabled"), f"cameras.{name}.disabled", errors
+            )
+        if cam.get("maintenance") is not None:
+            cam_out["maintenance"] = _bool(
+                cam.get("maintenance"), f"cameras.{name}.maintenance", errors
+            )
+        if cam.get("maintenance_note") is not None:
+            cam_out["maintenance_note"] = _str(
+                cam.get("maintenance_note"), f"cameras.{name}.maintenance_note", errors
             )
 
         cam_out["timeout_s"] = _int(

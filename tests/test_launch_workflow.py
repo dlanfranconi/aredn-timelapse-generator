@@ -33,6 +33,15 @@ class FakeResponse:
     def raise_for_status(self):
         return None
 
+    def iter_content(self, chunk_size=1):
+        yield self.content
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
 
 def sample_config(state_file=None):
     return {
@@ -403,13 +412,19 @@ class LaunchWorkflowTestCase(unittest.TestCase):
         camera_plan.clear()
         camera_plan["record"] = {"vendor": "reolink"}
 
-        actions = due_launch_actions(
+        # Launch 12:00, window 11:59-12:02.
+        during = due_launch_actions(
+            config, now=datetime(2026, 7, 21, 12, 1, tzinfo=timezone.utc)
+        )
+        after = due_launch_actions(
             config, now=datetime(2026, 7, 21, 12, 3, tzinfo=timezone.utc)
         )
 
+        self.assertEqual([action["kind"] for action in during], ["record_start"])
+        # The start has expired once the window is over; wrap-up still runs.
         self.assertEqual(
-            [action["kind"] for action in actions],
-            ["record_start", "record_stop", "download_recording"],
+            [action["kind"] for action in after],
+            ["record_stop", "download_recording"],
         )
 
     def test_reolink_download_only_skips_manual_record_actions(self):
@@ -438,14 +453,15 @@ class LaunchWorkflowTestCase(unittest.TestCase):
         camera_plan.clear()
         camera_plan["record"] = {"vendor": "local_rtsp"}
 
-        actions = due_launch_actions(
+        during = due_launch_actions(
+            config, now=datetime(2026, 7, 21, 12, 1, tzinfo=timezone.utc)
+        )
+        after = due_launch_actions(
             config, now=datetime(2026, 7, 21, 12, 3, tzinfo=timezone.utc)
         )
 
-        self.assertEqual(
-            [action["kind"] for action in actions],
-            ["record_start", "record_stop"],
-        )
+        self.assertEqual([action["kind"] for action in during], ["record_start"])
+        self.assertEqual([action["kind"] for action in after], ["record_stop"])
 
     def test_local_rtsp_record_start_dry_run_uses_full_rtsp_url(self):
         config = sample_config()

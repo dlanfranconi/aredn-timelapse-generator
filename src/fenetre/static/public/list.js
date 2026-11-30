@@ -632,7 +632,13 @@ function applyMapTheme(isDark) {
     activeTileLayer = desiredLayer;
 }
 
-var markerCluster = L.markerClusterGroup();
+// Fall back to plain markers if the clustering plugin failed to load, so the
+// camera list still renders instead of the whole page stopping here.
+const markerClusteringAvailable = typeof L.markerClusterGroup === 'function';
+var markerCluster = markerClusteringAvailable ? L.markerClusterGroup() : L.layerGroup();
+if (!markerClusteringAvailable) {
+    console.warn('Leaflet.markercluster unavailable; showing unclustered markers.');
+}
 var circleLayerGroup = L.layerGroup();
 map.addLayer(markerCluster);
 map.addLayer(circleLayerGroup);
@@ -683,7 +689,7 @@ function focusCameraLayer(layer) {
     if (!layer) {
         return;
     }
-    if (layer instanceof L.Marker && markerCluster.hasLayer(layer)) {
+    if (markerClusteringAvailable && layer instanceof L.Marker && markerCluster.hasLayer(layer)) {
         markerCluster.zoomToShowLayer(layer, () => layer.openPopup());
         return;
     }
@@ -901,11 +907,7 @@ function applyTimelapseLink(link, timelapse, title) {
         return;
     }
 
-    if (timelapse.format === 'm3u8') {
-        link.href = buildTimelapsePlayerUrl(timelapse.url, title);
-    } else {
-        link.href = timelapse.url;
-    }
+    link.href = buildTimelapsePlayerUrl(timelapse.url, title);
     link.style.display = 'inline-block';
 }
 
@@ -919,14 +921,12 @@ function configureTodayTimelapseLink(link, camera, dateString, cameraData) {
     const cacheBuster = Math.floor(minutesElapsed / 20);
     const url = `${photoDir}/${dateString}/${dateString}.${frequentTimelapseExtension}?v=${cacheBuster}`;
 
-    if (frequentTimelapseExtension === 'm3u8') {
-        link.href = buildTimelapsePlayerUrl(
-            url,
-            `${displayName} ${dateString} Frequent Timelapse`
-        );
-    } else {
-        link.href = url;
-    }
+    // Always open in the player page, which has a Back button; a bare video
+    // URL leaves viewers with only the browser's own back button.
+    const title = frequentTimelapseExtension === 'm3u8'
+        ? `${displayName} ${dateString} Frequent Timelapse`
+        : `${displayName} ${dateString} Timelapse (so far today)`;
+    link.href = buildTimelapsePlayerUrl(url, title);
     link.style.display = 'inline-block';
 }
 
@@ -960,15 +960,61 @@ function populateTimelapseArchive(select, timelapses, todayStr) {
     select.style.display = 'inline-block';
 }
 
-async function updateTimelapseArchiveSelect(camera, select, todayStr) {
+// Daily timelapses change once a day, so a camera's archive list is fetched
+// only when its card is open, and then reused for a while. (Fetching every
+// camera's list on load and again every minute made the server rescan all
+// photo folders constantly and reset an open dropdown.)
+const TIMELAPSE_ARCHIVE_MAX_AGE_MS = 15 * 60 * 1000;
+
+function requestTimelapseArchive(listItem, camera, todayStr) {
+    listItem._archiveCamera = camera;
+    listItem._archiveToday = todayStr;
+    if (!listItem.querySelector('.camera-details').classList.contains('active')) {
+        return;
+    }
+    loadTimelapseArchive(listItem);
+}
+
+async function loadTimelapseArchive(listItem) {
+    const camera = listItem._archiveCamera;
+    const todayStr = listItem._archiveToday;
+    const select = listItem.querySelector('.select-timelapse-archive');
+    if (!camera || !select || listItem._archiveLoading) {
+        return;
+    }
+    const fresh = listItem._archiveLoadedAt
+        && listItem._archiveLoadedFor === todayStr
+        && Date.now() - listItem._archiveLoadedAt < TIMELAPSE_ARCHIVE_MAX_AGE_MS;
+    if (fresh) {
+        return;
+    }
     const id = cameraId(camera);
+    if (!listItem._archiveLoadedAt) {
+        select.innerHTML = '<option value="">Loading previous timelapses...</option>';
+        select.disabled = true;
+    }
+    listItem._archiveLoading = true;
     try {
         const timelapseData = await fetchCameraTimelapses(id);
         const timelapses = timelapseData.timelapses || [];
-        populateTimelapseArchive(select, timelapses, todayStr);
+        const signature = JSON.stringify(timelapses.map(item => [item.date, item.type, item.url]))
+            + todayStr;
+        listItem._archiveLoadedAt = Date.now();
+        listItem._archiveLoadedFor = todayStr;
+        // Leave the dropdown alone while someone is using it, or if nothing changed.
+        if (document.activeElement !== select && signature !== listItem._archiveSignature) {
+            listItem._archiveSignature = signature;
+            select.disabled = false;
+            populateTimelapseArchive(select, timelapses, todayStr);
+            listItem._archiveEmpty = select.style.display === 'none';
+        }
     } catch (error) {
-        select.style.display = 'none';
+        if (!listItem._archiveLoadedAt) {
+            select.style.display = 'none';
+        }
         console.error(`Failed to load timelapse archive for ${id}:`, error);
+    } finally {
+        listItem._archiveLoading = false;
     }
 }
 
@@ -1033,8 +1079,13 @@ function applyCameraMetadata(camera, listItem, metadata, options = {}) {
     filenameLink.href = fullImageUrl;
 
     if (imageDate) {
-        lastPictureTime.textContent = `Last picture: ${imageDate.toLocaleString()}`;
-        status.className = `status ${(new Date() - imageDate) < 180000 ? 'online' : 'offline'}`;
+        if (camera.maintenance) {
+            lastPictureTime.textContent = `Last picture before maintenance: ${imageDate.toLocaleString()}`;
+            status.className = 'status maintenance';
+        } else {
+            lastPictureTime.textContent = `Last picture: ${imageDate.toLocaleString()}`;
+            status.className = `status ${(new Date() - imageDate) < 180000 ? 'online' : 'offline'}`;
+        }
     }
 
     if (metadata.iso || metadata.shutter_speed) {
@@ -1121,6 +1172,7 @@ function createCameraListItem(camera) {
             <img src="" alt="${escapedDisplayName} thumbnail">
             <div class="camera-info">
                 <div class="camera-name">${escapedDisplayName}</div>
+                <div class="maintenance-note" hidden></div>
                 <div class="camera-description"></div>
                 <div class="last-picture-time">Loading...</div>
                 <div class="camera-metadata"></div>
@@ -1206,6 +1258,9 @@ function createCameraListItem(camera) {
         }
         if (isActive !== wasActive) {
             handlePtzWarmToggle(listItem, isActive);
+        }
+        if (isActive) {
+            loadTimelapseArchive(listItem);
         }
     });
 
@@ -1664,6 +1719,16 @@ function updateCamera(camera, cameraData) {
     thumbImg.alt = `${displayName} thumbnail`;
     detailsImg.alt = `Full image for ${displayName}`;
 
+    const maintenanceNote = listItem.querySelector('.maintenance-note');
+    const inMaintenance = camera.maintenance === true;
+    listItem.classList.toggle('maintenance', inMaintenance);
+    maintenanceNote.hidden = !inMaintenance;
+    maintenanceNote.textContent = inMaintenance
+        ? (camera.maintenance_note
+            ? `Down for maintenance: ${camera.maintenance_note}`
+            : 'Down for maintenance')
+        : '';
+
     if (camera.description) {
         cameraDescription.textContent = camera.description;
         cameraDescription.style.display = 'block';
@@ -1686,18 +1751,22 @@ function updateCamera(camera, cameraData) {
             return;
         }
         const title = `${displayName} ${selectedOption.dataset.date} Timelapse`;
-        const destination = selectedOption.dataset.format === 'm3u8'
-            ? buildTimelapsePlayerUrl(selectedOption.value, title)
-            : selectedOption.value;
-        window.location.assign(destination);
+        window.location.assign(buildTimelapsePlayerUrl(selectedOption.value, title));
     };
 
     if (!timelapseEnabled) {
         linkTimelapseToday.style.display = 'none';
         timelapseArchiveSelect.style.display = 'none';
+    } else if (inMaintenance) {
+        // Nothing is being captured today; keep the archive of past days.
+        linkTimelapseToday.style.display = 'none';
+        timelapseArchiveSelect.style.display = listItem._archiveEmpty ? 'none' : '';
+        requestTimelapseArchive(listItem, camera, todayStr);
     } else {
+        linkTimelapseToday.style.display = '';
+        timelapseArchiveSelect.style.display = listItem._archiveEmpty ? 'none' : '';
         configureTodayTimelapseLink(linkTimelapseToday, camera, todayStr, cameraData);
-        updateTimelapseArchiveSelect(camera, timelapseArchiveSelect, todayStr);
+        requestTimelapseArchive(listItem, camera, todayStr);
     }
 
     refreshCameraMetadata(camera, listItem)

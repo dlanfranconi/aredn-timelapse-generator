@@ -393,7 +393,7 @@ def build_go2rtc_runtime_config(
     # module at module load time, so a top-level import here would be
     # circular. camera_visibility is resolved lazily instead, by which point
     # both modules are fully initialized.
-    from fenetre.cameras_metadata import camera_visibility
+    from fenetre.cameras_metadata import camera_in_maintenance, camera_visibility
 
     cameras = raw_config.get("cameras") or {}
     streams = {}
@@ -411,6 +411,10 @@ def build_go2rtc_runtime_config(
                 # own auth/visibility rules, so anyone who can reach the
                 # go2rtc port would otherwise get a live feed of a camera
                 # the rest of the app treats as not existing.
+                continue
+            if camera_in_maintenance(camera_config):
+                # The camera is offline; don't keep go2rtc (or the PTZ warm
+                # stream) retrying it.
                 continue
             alignment_source = camera_config.get("ptz_rtsp_url") or camera_config.get(
                 "rtsp_url"

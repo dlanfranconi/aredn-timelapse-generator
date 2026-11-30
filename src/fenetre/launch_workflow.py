@@ -1,8 +1,10 @@
 import json
+import logging
 import os
 import re
 import shlex
 import subprocess
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict
@@ -13,6 +15,8 @@ import requests
 
 from fenetre.image_profiles import apply_image_profile
 from fenetre.ptz import goto_preset, set_tour_state
+
+logger = logging.getLogger(__name__)
 
 
 class LaunchWorkflowError(RuntimeError):
@@ -32,6 +36,18 @@ SENSITIVE_QUERY_KEYS = {
 
 LOCAL_RTSP_RECORDING_VENDORS = {"local_rtsp", "local-rtsp", "sunba", "sunba_local"}
 _local_rtsp_recorders: Dict[str, Dict[str, Any]] = {}
+# Recordings being rewritten from fragmented to regular MP4 after a launch.
+_finalizing_paths: set = set()
+_finalizing_lock = threading.Lock()
+LOCAL_RTSP_MIN_RESTART_S = 20
+# A recorder whose file hasn't grown for this long is restarted even though
+# ffmpeg is still running: over a congested mesh link the RTSP session can
+# stay open (keepalives answered) while no video arrives, and ffmpeg's socket
+# timeout never fires.
+LOCAL_RTSP_STALL_S = 45
+# Parts smaller than this hold no usable video (headers only) and are removed
+# when the recording stops so they don't show up as broken clips.
+LOCAL_RTSP_MIN_PART_BYTES = 16 * 1024
 
 
 def local_rtsp_recording_active(camera_name: str) -> bool:
@@ -220,19 +236,94 @@ def normalize_launch_event(
     }
 
 
-def _source_events(workflow: Dict[str, Any]) -> list[Dict[str, Any]]:
+# The public schedule API is rate limited (roughly 15 requests an hour
+# unauthenticated) and sometimes slow, while due actions are checked every
+# few seconds and the dashboard previews on every page view. So the
+# downloaded schedule is cached for refresh_interval_s, kept on disk to
+# survive restarts, and reused when a download fails.
+_schedule_cache_lock = threading.Lock()
+_schedule_cache: Dict[str, Any] = {}
+
+
+def _schedule_cache_path(config: Dict[str, Any] | None) -> str | None:
+    state_path = _state_path(config) if config else None
+    if not state_path:
+        return None
+    return os.path.join(os.path.dirname(state_path), "launch_schedule_cache.json")
+
+
+def _load_cached_schedule(url: str, path: str | None) -> Dict[str, Any] | None:
+    cached = _schedule_cache.get(url)
+    if cached is None and path and os.path.exists(path):
+        try:
+            with open(path, "r") as cache_file:
+                on_disk = json.load(cache_file)
+            if isinstance(on_disk, dict) and on_disk.get("url") == url:
+                cached = on_disk
+                _schedule_cache[url] = cached
+        except (OSError, ValueError):
+            cached = None
+    return cached
+
+
+def _store_cached_schedule(url: str, path: str | None, raw_data: Any) -> None:
+    entry = {"url": url, "fetched_at": time.time(), "data": raw_data}
+    _schedule_cache[url] = entry
+    if not path:
+        return
+    tmp_path = f"{path}.tmp-{os.getpid()}"
+    try:
+        with open(tmp_path, "w") as cache_file:
+            json.dump(entry, cache_file)
+        os.replace(tmp_path, path)
+    except OSError as exc:
+        logger.warning("Could not save launch schedule cache %s: %s", path, exc)
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+
+
+def _fetch_schedule_url(workflow: Dict[str, Any], config: Dict[str, Any] | None) -> Any:
+    url = str(workflow.get("schedule_url"))
+    max_age = max(60, int(float(workflow.get("refresh_interval_s") or 300)))
+    path = _schedule_cache_path(config)
+    with _schedule_cache_lock:
+        cached = _load_cached_schedule(url, path)
+        if cached and time.time() - float(cached.get("fetched_at") or 0) < max_age:
+            return cached["data"]
+        try:
+            response = requests.get(
+                url,
+                timeout=float(workflow.get("schedule_timeout_s") or 10),
+            )
+            response.raise_for_status()
+            raw_data = response.json()
+        except Exception as exc:
+            if cached is None:
+                raise
+            age_min = (time.time() - float(cached.get("fetched_at") or 0)) / 60
+            logger.warning(
+                "Launch schedule download failed (%s); using the copy from "
+                "%.0f minutes ago.",
+                exc,
+                age_min,
+            )
+            # Don't retry on every 15 s tick; wait about a minute.
+            cached["fetched_at"] = time.time() - max_age + 60
+            return cached["data"]
+        _store_cached_schedule(url, path, raw_data)
+        return raw_data
+
+
+def _source_events(
+    workflow: Dict[str, Any], config: Dict[str, Any] | None = None
+) -> list[Dict[str, Any]]:
     if isinstance(workflow.get("schedule_events"), list):
         raw_data = workflow.get("schedule_events")
     elif workflow.get("schedule_file"):
         with open(str(workflow.get("schedule_file")), "r") as schedule_file:
             raw_data = json.load(schedule_file)
     elif workflow.get("schedule_url"):
-        response = requests.get(
-            str(workflow.get("schedule_url")),
-            timeout=float(workflow.get("schedule_timeout_s") or 10),
-        )
-        response.raise_for_status()
-        raw_data = response.json()
+        raw_data = _fetch_schedule_url(workflow, config)
     else:
         raw_data = []
 
@@ -422,6 +513,9 @@ def _camera_network_context(camera_config: Dict[str, Any]) -> Dict[str, Any]:
         "channel": channel,
         "username": username,
         "password": password,
+        # Same default as snapshot capture (compat.py): .local.mesh HTTPS
+        # cameras are self-signed, so verification is opt-in.
+        "verify_ssl": _bool_config(camera_config.get("verify_ssl"), False),
     }
 
 
@@ -461,7 +555,7 @@ def preview_launch_workflow(
     default_post = int(workflow.get("default_post_seconds") or 600)
     lookahead_seconds = int(float(workflow.get("lookahead_hours") or 168) * 3600)
     events = []
-    for event in _source_events(workflow):
+    for event in _source_events(workflow, config):
         if event["launch_timestamp"] < now.timestamp() - default_post:
             continue
         if event["launch_timestamp"] > now.timestamp() + lookahead_seconds:
@@ -618,6 +712,14 @@ def _render_template(value: Any, context: Dict[str, Any]) -> Any:
     return value
 
 
+SETUP_ACTION_KINDS = {"pause_tour", "image_profile", "goto_preset", "record_start"}
+LATE_ACTION_GRACE_S = 3600
+# Pulling SD-card recordings over the mesh is slow and runs one camera at a
+# time, so later downloads can start well after their due time.
+DOWNLOAD_ACTION_GRACE_S = 6 * 3600
+MAX_ACTION_ATTEMPTS = 3
+
+
 def _camera_plan_actions(
     event: Dict[str, Any],
     plan_id: str,
@@ -629,7 +731,18 @@ def _camera_plan_actions(
     launch_ts = float(event["launch_timestamp"])
     actions = []
 
+    window_end_ts = launch_ts + post_seconds
+
     def add(kind: str, due_ts: float, config_key: str | None = None):
+        # Setup steps (aim, pause tour, start recording) are pointless once
+        # the launch window is over; wrap-up steps (stop, resume, download)
+        # still matter a while later.
+        if kind in SETUP_ACTION_KINDS:
+            expires_ts = window_end_ts
+        elif kind == "download_recording":
+            expires_ts = due_ts + DOWNLOAD_ACTION_GRACE_S
+        else:
+            expires_ts = due_ts + LATE_ACTION_GRACE_S
         action = {
             "key": f"{event['id']}:{plan_id}:{camera_name}:{kind}",
             "kind": kind,
@@ -637,6 +750,7 @@ def _camera_plan_actions(
             "plan": plan_id,
             "camera": camera_name,
             "due_at": datetime.fromtimestamp(due_ts, timezone.utc).isoformat(),
+            "expires_at": datetime.fromtimestamp(expires_ts, timezone.utc).isoformat(),
         }
         if config_key:
             action["config_key"] = config_key
@@ -693,11 +807,12 @@ def due_launch_actions(
     workflow = launch_workflow_config(config)
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     executed = ((state or {}).get("actions") or {}).keys()
+    failures = (state or {}).get("failures") or {}
     default_pre = int(workflow.get("default_pre_seconds") or 60)
     default_post = int(workflow.get("default_post_seconds") or 600)
     cameras = config.get("cameras") or {}
     actions = []
-    for event in _source_events(workflow):
+    for event in _source_events(workflow, config):
         for plan_id, plan in _plans(workflow):
             if not _bool_config(plan.get("enabled"), True):
                 continue
@@ -715,8 +830,15 @@ def due_launch_actions(
                     event, plan_id, camera_name, camera_plan, pre_seconds, post_seconds
                 ):
                     due_at = _parse_datetime(action["due_at"])
-                    if due_at and due_at <= now and action["key"] not in executed:
-                        actions.append(action)
+                    if not due_at or due_at > now or action["key"] in executed:
+                        continue
+                    expires_at = _parse_datetime(action.get("expires_at"))
+                    if expires_at and now > expires_at:
+                        continue
+                    attempts = failures.get(action["key"]) or {}
+                    if int(attempts.get("count") or 0) >= MAX_ACTION_ATTEMPTS:
+                        continue
+                    actions.append(action)
     return sorted(actions, key=lambda action: action["due_at"])
 
 
@@ -734,8 +856,29 @@ def load_launch_state(config: Dict[str, Any]) -> Dict[str, Any]:
     path = _state_path(config)
     if not path or not os.path.exists(path):
         return {"actions": {}}
-    with open(path, "r") as state_file:
-        state = json.load(state_file)
+    try:
+        with open(path, "r") as state_file:
+            state = json.load(state_file)
+    except (OSError, ValueError) as exc:
+        # An empty or half-written file (e.g. the process was killed while
+        # saving) must not stop every future launch from being handled.
+        # Keep the bad file for inspection and start from a clean state.
+        aside = f"{path}.corrupt-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}"
+        try:
+            if os.path.getsize(path) > 0:
+                os.replace(path, aside)
+            else:
+                os.remove(path)
+                aside = None
+        except OSError:
+            aside = None
+        logger.warning(
+            "Launch state file %s was unreadable (%s); starting with empty " "state%s.",
+            path,
+            exc,
+            f", old file kept as {aside}" if aside else "",
+        )
+        return {"actions": {}}
     if not isinstance(state, dict):
         return {"actions": {}}
     state.setdefault("actions", {})
@@ -749,8 +892,18 @@ def save_launch_state(config: Dict[str, Any], state: Dict[str, Any]) -> None:
     directory = os.path.dirname(path)
     if directory:
         os.makedirs(directory, exist_ok=True)
-    with open(path, "w") as state_file:
-        json.dump(state, state_file, indent=2, sort_keys=True)
+    # Write to a temp file and rename over the old one, so a crash mid-save
+    # leaves the previous state instead of an empty file.
+    tmp_path = f"{path}.tmp-{os.getpid()}"
+    try:
+        with open(tmp_path, "w") as state_file:
+            json.dump(state, state_file, indent=2, sort_keys=True)
+            state_file.flush()
+            os.fsync(state_file.fileno())
+        os.replace(tmp_path, path)
+    finally:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
 
 
 def _execute_hook(
@@ -962,6 +1115,7 @@ def _reolink_post_json(
     response = requests.request(
         "POST",
         _reolink_api_url(context, record),
+        verify=bool(context.get("verify_ssl", False)),
         params=_reolink_request_params(context, record, command),
         json=body,
         timeout=float(record.get("timeout_s") or 10),
@@ -1020,6 +1174,7 @@ def _reolink_search_files(
     response = requests.request(
         "POST",
         _reolink_api_url(context, record),
+        verify=bool(context.get("verify_ssl", False)),
         params=_reolink_request_params(context, record, "Search"),
         json=body,
         timeout=float(record.get("timeout_s") or 20),
@@ -1127,6 +1282,8 @@ def list_past_launch_recordings(
         for recorder in _local_rtsp_recorders.values()
         if isinstance(recorder, dict) and recorder.get("path")
     }
+    with _finalizing_lock:
+        in_progress_paths |= set(_finalizing_paths)
     launch_items = []
     for entry in os.scandir(launches_dir):
         if not entry.is_dir():
@@ -1245,6 +1402,7 @@ def run_manual_recording_test(
             "error": "ffmpeg did not finish within the expected time.",
         }
     elapsed_s = time.time() - started_at
+    finalize_recording(output_path)
 
     if (
         completed.returncode != 0
@@ -1378,28 +1536,97 @@ def _reolink_download_files(
             os.makedirs(directory, exist_ok=True)
         params = _reolink_request_params(context, record, command)
         params.update({"source": source, "output": os.path.basename(output_path)})
-        response = requests.request(
+        read_timeout = float(
+            record.get("download_timeout_s") or record.get("timeout_s") or 120
+        )
+        tmp_path = f"{output_path}.download-tmp"
+        size = 0
+        # Stream to disk: continuous SD recordings can be hundreds of MB.
+        with requests.request(
             "GET",
             _reolink_api_url(context, record),
+            verify=bool(context.get("verify_ssl", False)),
             params=params,
-            timeout=float(
-                record.get("download_timeout_s") or record.get("timeout_s") or 120
-            ),
-        )
-        response.raise_for_status()
-        with open(output_path, "wb") as output_file:
-            output_file.write(response.content)
+            timeout=(20, read_timeout),
+            stream=True,
+        ) as response:
+            response.raise_for_status()
+            with open(tmp_path, "wb") as output_file:
+                for chunk in response.iter_content(chunk_size=256 * 1024):
+                    if chunk:
+                        output_file.write(chunk)
+                        size += len(chunk)
+        os.replace(tmp_path, output_path)
+        finalize_recording(output_path)
         downloaded.append(
             {
                 "source": source,
                 "download_path": output_path,
-                "bytes": len(response.content),
+                "bytes": size,
                 "url": _sanitize_url_for_logs(
                     f"{_reolink_api_url(context, record)}?{urlencode(params)}"
                 ),
             }
         )
     return downloaded
+
+
+def _reolink_uses_schedule_toggle(record: Dict[str, Any]) -> bool:
+    """Cameras without SetManualRec (e.g. RLC-811A) record the launch by
+    switching on the continuous ("TIMING") row of their SD schedule, then
+    off again, leaving motion/AI recording as it was."""
+    method = str(record.get("record_method") or "").strip().lower()
+    return method in {"schedule", "timing", "continuous_schedule"}
+
+
+def _reolink_set_continuous(
+    context: Dict[str, Any],
+    record: Dict[str, Any],
+    channel: int,
+    enabled: bool,
+    dry_run: bool,
+) -> Dict[str, Any]:
+    table_value = ("1" if enabled else "0") * 168
+    if dry_run:
+        return {
+            "ok": True,
+            "vendor": "reolink",
+            "command": "SetRecV20",
+            "timing": "continuous" if enabled else "off",
+            "dry_run": True,
+        }
+    timeout = float(record.get("timeout_s") or 20)
+
+    def call(command: str, param: Dict[str, Any]) -> Any:
+        response = requests.request(
+            "POST",
+            _reolink_api_url(context, record),
+            verify=bool(context.get("verify_ssl", False)),
+            params=_reolink_request_params(context, record, command),
+            json=[{"cmd": command, "action": 0, "param": param}],
+            timeout=timeout,
+        )
+        response.raise_for_status()
+        return _reolink_check_json(command, response.json())
+
+    current = call("GetRecV20", {"channel": channel})
+    rec = dict(((current[0] or {}).get("value") or {}).get("Rec") or {})
+    schedule = dict(rec.get("schedule") or {})
+    table = dict(schedule.get("table") or {})
+    if not table:
+        raise LaunchWorkflowError("Reolink GetRecV20 returned no schedule table.")
+    table["TIMING"] = table_value
+    schedule.update({"channel": channel, "table": table})
+    rec.update({"schedule": schedule, "enable": 1})
+    rec.setdefault("overwrite", 1)
+    call("SetRecV20", {"Rec": rec})
+    return {
+        "ok": True,
+        "vendor": "reolink",
+        "command": "SetRecV20",
+        "timing": "continuous" if enabled else "off",
+        "dry_run": False,
+    }
 
 
 def _execute_reolink_record_action(
@@ -1412,6 +1639,21 @@ def _execute_reolink_record_action(
 ) -> Dict[str, Any]:
     channel = _parse_int(record.get("channel") or context.get("channel"), 0)
     kind = action["kind"]
+    if kind in {"record_start", "record_stop"} and _reolink_uses_schedule_toggle(
+        record
+    ):
+        if not _reolink_manual_record_enabled(record):
+            return {
+                "ok": True,
+                "vendor": "reolink",
+                "kind": kind,
+                "skipped": True,
+                "reason": "manual Reolink recording is disabled",
+                "dry_run": dry_run,
+            }
+        return _reolink_set_continuous(
+            context, record, channel, kind == "record_start", dry_run
+        )
     if kind == "record_start":
         if not _reolink_manual_record_enabled(record):
             return {
@@ -1557,20 +1799,219 @@ def _local_rtsp_ffmpeg_command(
         str(record.get("loglevel") or "error"),
         "-rtsp_transport",
         transport,
+        # Give up on a stalled stream instead of hanging; the launch loop
+        # restarts a recorder that ends early (see
+        # supervise_local_rtsp_recorders).
+        "-timeout",
+        str(int(float(record.get("rtsp_timeout_s") or 20) * 1_000_000)),
         "-i",
         source_url,
         "-map",
         "0:v:0",
-        "-an",
-        "-t",
-        str(max(1, int(duration_s or 1))),
     ]
+    if _bool_config(record.get("audio"), True):
+        # Keep the camera's audio when it sends any ("?" = optional, so
+        # cameras without audio still record). Convert to AAC so G.711/PCM
+        # camera audio fits in an MP4; it's cheap next to the copied video.
+        command.extend(
+            [
+                "-map",
+                "0:a:0?",
+                "-c:a",
+                str(record.get("audio_codec") or "aac"),
+                "-b:a",
+                str(record.get("audio_bitrate") or "96k"),
+            ]
+        )
+    else:
+        command.append("-an")
+    command.extend(["-t", str(max(1, int(duration_s or 1)))])
     if video_codec == "copy":
         command.extend(["-c:v", "copy"])
     else:
         command.extend(["-c:v", video_codec])
-    command.extend(["-movflags", "+faststart", "-y", output_path])
+    # Fragmented MP4 stays playable up to the last fragment written even if
+    # ffmpeg is killed or the container restarts mid-launch; a plain MP4 is
+    # unreadable until its index is written at the very end.
+    # finalize_recording() turns it into a regular faststart MP4 afterwards.
+    command.extend(
+        [
+            # Write each fragment to disk as soon as it's complete.
+            "-flush_packets",
+            "1",
+            "-movflags",
+            "+frag_keyframe+empty_moov+default_base_moof",
+            "-f",
+            "mp4",
+            "-y",
+            output_path,
+        ]
+    )
     return command
+
+
+def finalize_recording(path: str) -> bool:
+    """Rewrite a fragmented MP4 as a regular faststart MP4 (stream copy).
+
+    Regular MP4s seek better in browsers. If the remux fails, the fragmented
+    file is left in place; it still plays.
+    """
+    if not path or not os.path.isfile(path) or os.path.getsize(path) <= 0:
+        return False
+    tmp_path = f"{path}.finalize-tmp"
+    try:
+        completed = subprocess.run(
+            [
+                "ffmpeg",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                path,
+                "-map",
+                "0",
+                "-c",
+                "copy",
+                "-movflags",
+                "+faststart",
+                "-f",
+                "mp4",
+                "-y",
+                tmp_path,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=1800,
+        )
+        if (
+            completed.returncode == 0
+            and os.path.isfile(tmp_path)
+            and os.path.getsize(tmp_path) > 0
+        ):
+            os.replace(tmp_path, path)
+            return True
+        logger.warning(
+            "Could not finalize recording %s: %s",
+            path,
+            (completed.stderr or "").strip()[-300:],
+        )
+    except Exception as exc:
+        logger.warning("Could not finalize recording %s: %s", path, exc)
+    finally:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+    return False
+
+
+def _finalize_recordings_in_background(paths: list[str]) -> None:
+    def run():
+        for path in paths:
+            finalize_recording(path)
+            with _finalizing_lock:
+                _finalizing_paths.discard(os.path.abspath(path))
+
+    with _finalizing_lock:
+        _finalizing_paths.update(os.path.abspath(path) for path in paths)
+    threading.Thread(target=run, name="finalize-recordings", daemon=True).start()
+
+
+def _part_path(base_path: str, part: int) -> str:
+    if part <= 1:
+        return base_path
+    root, extension = os.path.splitext(base_path)
+    return f"{root}-part{part}{extension or '.mp4'}"
+
+
+def _start_local_rtsp_process(source_url: str, path: str, record, duration_s: int):
+    directory = os.path.dirname(path)
+    if directory:
+        os.makedirs(directory, exist_ok=True)
+    command = _local_rtsp_ffmpeg_command(source_url, path, record, duration_s)
+    process = subprocess.Popen(
+        command,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return process, command
+
+
+def _stop_process(process, timeout_s: float = 5) -> None:
+    process.terminate()
+    try:
+        process.wait(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=5)
+
+
+def supervise_local_rtsp_recorders(now_ts: float | None = None) -> list[Dict]:
+    """Restart recorders whose ffmpeg ended, or stalled, before their window did.
+
+    On a flaky mesh link the RTSP session can drop mid-launch, or stay open
+    while no video arrives; each restart writes the next -partN.mp4 so earlier
+    footage is kept.
+    """
+    now_ts = time.time() if now_ts is None else now_ts
+    restarted = []
+    for key, recorder in list(_local_rtsp_recorders.items()):
+        process = recorder.get("process")
+        if process is None:
+            continue
+        remaining = int(float(recorder.get("ends_at") or 0) - now_ts)
+        reason = None
+        if process.poll() is None:
+            size = _file_size(recorder.get("path") or "")
+            if size > int(recorder.get("last_size", -1)):
+                recorder["last_size"] = size
+                recorder["last_growth_at"] = now_ts
+                continue
+            last_growth_at = float(
+                recorder.get("last_growth_at") or recorder.get("started_at") or now_ts
+            )
+            if (
+                now_ts - last_growth_at < LOCAL_RTSP_STALL_S
+                or remaining < LOCAL_RTSP_MIN_RESTART_S
+            ):
+                continue
+            reason = f"stalled for {int(now_ts - last_growth_at)}s"
+            try:
+                _stop_process(process)
+            except Exception as exc:
+                logger.warning("Could not stop stalled recorder %s: %s", key, exc)
+                continue
+        else:
+            if remaining < LOCAL_RTSP_MIN_RESTART_S:
+                continue
+            reason = f"ended early (exit {process.returncode})"
+        part = int(recorder.get("part") or 1) + 1
+        path = _part_path(recorder["base_path"], part)
+        try:
+            new_process, command = _start_local_rtsp_process(
+                recorder["source_url"], path, recorder.get("record") or {}, remaining
+            )
+        except Exception as exc:
+            logger.warning("Could not restart launch recorder %s: %s", key, exc)
+            continue
+        logger.warning(
+            "Launch recorder for %s %s; restarted as part %s for the remaining %ss.",
+            recorder.get("camera"),
+            reason,
+            part,
+            remaining,
+        )
+        recorder.update(
+            {
+                "process": new_process,
+                "path": path,
+                "part": part,
+                "command": _sanitize_command_for_logs(command),
+                "last_size": -1,
+                "last_growth_at": now_ts,
+            }
+        )
+        recorder.setdefault("paths", []).append(path)
+        restarted.append({"key": key, "part": part, "path": path, "reason": reason})
+    return restarted
 
 
 def _file_size(path: str) -> int:
@@ -1635,19 +2076,22 @@ def _execute_local_rtsp_record_action(
         if dry_run:
             return result
 
-        directory = os.path.dirname(output_path)
-        if directory:
-            os.makedirs(directory, exist_ok=True)
-        process = subprocess.Popen(
-            command,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+        process, _ = _start_local_rtsp_process(
+            source_url, output_path, record, duration_s
         )
+        started_at = time.time()
         _local_rtsp_recorders[recording_key] = {
             "process": process,
             "path": output_path,
+            "paths": [output_path],
+            "base_path": output_path,
+            "part": 1,
+            "source_url": source_url,
+            "record": record,
+            "ends_at": started_at + duration_s,
             "command": result["command"],
-            "started_at": time.time(),
+            "started_at": started_at,
+            "last_growth_at": started_at,
             "camera": action["camera"],
         }
         result["pid"] = process.pid
@@ -1666,7 +2110,26 @@ def _execute_local_rtsp_record_action(
                 process.wait(timeout=5)
                 result["killed"] = True
         result["returncode"] = process.poll() if process else None
-        result["bytes"] = _file_size(output_path)
+        paths = (recorder or {}).get("paths") or [output_path]
+        if len(paths) > 1:
+            # Drop restart parts that never received video.
+            kept = []
+            for path in paths:
+                if _file_size(path) < LOCAL_RTSP_MIN_PART_BYTES:
+                    try:
+                        os.remove(path)
+                    except OSError:
+                        pass
+                else:
+                    kept.append(path)
+            result["empty_parts_removed"] = len(paths) - len(kept)
+            paths = kept
+        result["parts"] = len(paths)
+        if process:
+            _finalize_recordings_in_background(
+                [path for path in paths if _file_size(path) > 0]
+            )
+        result["bytes"] = sum(_file_size(path) for path in paths)
         result["url"] = (
             _launch_file_url(
                 str((config.get("global") or {}).get("work_dir")), output_path
@@ -1909,6 +2372,8 @@ def run_due_launch_actions(
     if dry_run is None:
         dry_run = _bool_config(workflow.get("dry_run"), True)
 
+    if not dry_run:
+        supervise_local_rtsp_recorders()
     state = load_launch_state(config)
     actions = due_launch_actions(config, now=now, state=state)
     results = []
@@ -1928,7 +2393,22 @@ def run_due_launch_actions(
                 }
         except Exception as exc:
             results.append({"action": action, "error": str(exc)})
-    if not dry_run:
+            if not dry_run:
+                failure = state.setdefault("failures", {}).setdefault(
+                    action["key"], {"count": 0}
+                )
+                failure["count"] = int(failure.get("count") or 0) + 1
+                failure["last_error"] = str(exc)
+                failure["last_attempt_at"] = datetime.now(timezone.utc).isoformat()
+                logger.warning(
+                    "Launch action %s failed (attempt %s of %s): %s",
+                    action["key"],
+                    failure["count"],
+                    MAX_ACTION_ATTEMPTS,
+                    exc,
+                )
+    # Only write when something ran; this is checked every few seconds.
+    if not dry_run and actions:
         save_launch_state(config, state)
     return {
         "ok": True,

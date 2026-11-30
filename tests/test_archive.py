@@ -122,12 +122,20 @@ class TestCheckDirHasTimelapse(unittest.TestCase):
             f.write(b"0" * (1024 * 1024 + 1))
         self.assertTrue(check_dir_has_timelapse(daydir))
 
-    def test_timelapse_too_small(self):
+    def test_small_timelapse_counts(self):
+        # Short days produce valid sub-MiB videos; they must not be treated
+        # as missing, or the archiver re-encodes them forever.
         daydir = os.path.join(self.test_dir, "2025-08-20")
         os.makedirs(daydir)
-        timelapse_path = os.path.join(daydir, "2025-08-20.webm")
+        timelapse_path = os.path.join(daydir, "2025-08-20.mp4")
         with open(timelapse_path, "wb") as f:
-            f.write(b"0" * (1024 * 1024))
+            f.write(b"0" * 700 * 1024)
+        self.assertTrue(check_dir_has_timelapse(daydir))
+
+    def test_empty_timelapse_does_not_count(self):
+        daydir = os.path.join(self.test_dir, "2025-08-20")
+        os.makedirs(daydir)
+        open(os.path.join(daydir, "2025-08-20.webm"), "wb").close()
         self.assertFalse(check_dir_has_timelapse(daydir))
 
     def test_webm_exists_but_mp4_is_checked_first(self):
