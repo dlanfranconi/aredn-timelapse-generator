@@ -735,6 +735,29 @@ Fenetre uses the camera-local time window derived from `global.timezone` for Reo
 
 The admin Launch Automation panel includes a Reolink test utility on each Reolink launch-camera card. Use it to dry-run `SetManualRec`, start a short test recording, stop manual recording, and search/download a recent file before trusting an unattended launch capture. Most Reolink cameras use `API protocol: HTTP` and `HTTP port: 80` for `/cgi-bin/api.cgi`, even when the snapshot URL uses HTTPS. If `SetManualRec` returns `not support`, disable `Trigger manual recording` and use Reolink as download-only for existing SD/NVR recordings, or switch that camera to `Local HD RTSP recording`.
 
+Some Reolink models, including the RLC-811A, answer `SetManualRec` with `not support`. For those, set `record.record_method: schedule`: at the start of the launch window Fenetre switches on the continuous (`TIMING`) row of the camera's SD-card recording schedule with `SetRecV20`, switches it off again at the end, and then downloads the window. Motion and AI recording rows are left as they were, so the card is only written continuously during launches. Downloads are streamed to disk, remuxed for browser playback, and saved as `-01`, `-02`, ... when the camera split the window into several files. Reolink launch requests follow the camera's `verify_ssl` setting (default off), like snapshot capture, so self-signed HTTPS cameras work.
+
+A camera can be in more than one plan. A practical setup on a congested mesh is a plan that records every camera's low-bandwidth sub stream live with `local_rtsp` (set `record.rtsp_url` to the sub stream) as a guaranteed copy, plus a second plan matching the same launches that pulls the full-resolution Reolink SD recordings afterwards:
+
+```yaml
+global:
+  launch_workflow:
+    plans:
+      vandenberg-spacex-sd:
+        match:
+          locations: [Vandenberg]
+        pre_seconds: 60
+        post_seconds: 300
+        cameras:
+          RLC811A-Launch:
+            record:
+              vendor: reolink
+              record_method: schedule
+              stream_type: main
+              download_path: /srv/fenetre/data/launches/{launch_id}/{launch_id}-{camera}-sd.mp4
+              download_delay_seconds: 120
+```
+
 ### Local RTSP Launch Recording
 
 For Sunba PTZ cameras and other cameras without a verified recording API, choose `Recording API: Local HD RTSP recording` in the Launch Automation admin panel, or set `record.vendor: local_rtsp`. Fenetre starts `ffmpeg` on the server at the pre-launch time and writes the camera's high-definition `rtsp_url` directly under the normal launch recording folder. It does not use `ptz_rtsp_url` unless you explicitly set `record.rtsp_url`.

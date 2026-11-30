@@ -2,7 +2,7 @@
 
 All notable changes to aredn-timelapse-server are documented in this file.
 
-## [2.1.3] - 2026-11-28
+## [2.2.0] - 2026-11-29
 
 ### Fixed
 
@@ -24,11 +24,6 @@ All notable changes to aredn-timelapse-server are documented in this file.
   Reolink launch requests also follow the camera's `verify_ssl` (default
   off, like snapshot capture), so self-signed HTTPS cameras work.
 
-### Added
-- `record.record_method: schedule` for Reolink cameras without
-  `SetManualRec` (e.g. RLC-811A): the launch turns on the continuous row of
-  the camera's SD-card schedule at the start of the window and off at the
-  end, leaving motion/AI recording untouched, then downloads the window.
 - Launch actions could fire up to `refresh_interval_s` late (15 min on
   the production config), so a recording meant to start 60 s before
   launch could miss it. Due actions are now checked every 15 s; the
@@ -80,6 +75,10 @@ All notable changes to aredn-timelapse-server are documented in this file.
 
 ### Added
 
+- `record.record_method: schedule` for Reolink cameras without
+  `SetManualRec` (e.g. RLC-811A): the launch turns on the continuous row of
+  the camera's SD-card schedule at the start of the window and off at the
+  end, leaving motion/AI recording untouched, then downloads the window.
 - Launch recordings (`local_rtsp`) now include the camera's audio,
   converted to AAC; `record.audio: false` turns it off.
 - Timelapses and launch recordings open in the player page, which has a
