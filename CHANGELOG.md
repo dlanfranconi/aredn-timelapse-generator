@@ -12,6 +12,15 @@ All notable changes to aredn-timelapse-server are documented in this file.
   `static/admin/style.css`, so edit those rules rather than the generated
   block at the end of the file.
 
+### Fixed
+- The camera list no longer depends on the map library. Leaflet now loads in
+  the background from unpkg with a 10-second timeout. If it can't load
+  (viewers on the mesh without internet, or a slow or down CDN), the list
+  still shows and the map button is disabled. Based on upstream af6a276.
+- Reolink SD downloads: searches are split at midnight, because the camera's
+  Search returns nothing for a range that crosses midnight. A launch near
+  midnight local time would have found no recording to download.
+
 ## [2.2.2] - 2026-11-29
 
 ### Fixed
