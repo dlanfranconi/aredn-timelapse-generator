@@ -639,6 +639,17 @@ Due actions are scheduled once per launch/camera/action:
 
 When `dry_run: false`, completed action keys are persisted to `state_file` so restarting the container does not repeat already-completed launch actions.
 
+### Holds, Scrubs And Slips
+
+From 30 minutes before a matched launch until shortly after its window, the schedule is re-checked every `near_launch_refresh_s` (default 300, minimum 120) instead of every `refresh_interval_s`. Launch Library's free tier allows about 15 requests an hour, so don't go much lower.
+
+When a launch's time moves after its recording started (`dry_run: false` only):
+
+- **Short hold while recording** (under 15 minutes): the recording continues and `record_stop` follows the new launch time.
+- **Scrub or long hold** (15 minutes or more), **or a new time announced after the recording ended**: Fenetre runs `record_stop` and `resume_tour`, deletes that launch's folder under `launches/` (the footage can't contain the launch), and clears the launch's completed actions so it records again at the new time. Each reset is listed under `launch_resets` in `state_file`.
+- **A new time that arrives after the new window already started** changes nothing; it's too late to record again.
+- **A launch that drops off the schedule while recording** is stopped 15 minutes after its last known launch time, and its footage is kept, since there's no way to tell why it went away.
+
 ### Launch Camera Example
 
 Launch cameras can be PTZ or non-PTZ. Non-PTZ cameras can still record or apply image profiles, but Fenetre only shows preset and tour options for cameras with `ptz.enabled: true`.
