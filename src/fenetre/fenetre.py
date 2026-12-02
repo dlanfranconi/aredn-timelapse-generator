@@ -35,6 +35,8 @@ from astral import LocationInfo
 from astral.sun import sun
 import piexif
 import yaml
+
+from fenetre.config_file import load_config_yaml
 from PIL import Image, UnidentifiedImageError
 from skimage.metrics import structural_similarity
 
@@ -447,8 +449,7 @@ def load_public_config_snapshot() -> Tuple[Dict, Dict, Dict]:
             return public_config_cache["snapshot"]
 
         try:
-            with open(config_path, "r") as config_file:
-                raw_config = yaml.safe_load(config_file) or {}
+            raw_config = load_config_yaml(config_path)
             if (
                 isinstance(raw_config, dict)
                 and "config" in raw_config
