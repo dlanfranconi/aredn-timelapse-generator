@@ -2,6 +2,18 @@
 
 All notable changes to aredn-timelapse-server are documented in this file.
 
+## [2.2.6] - 2026-12-01
+
+### Fixed
+- "Save to config.yaml" emptied every list in the advanced editor (for example
+  `cors_allow_origins`, `camera_order`, a plan's `match.locations`). Since
+  2.2.0's collapsible sections, list items sit inside a wrapper the save
+  code didn't look into. Lists of plain values inside nested settings were
+  also saved as objects.
+- Saving the launch editor dropped per-camera settings it doesn't show, such
+  as `record.rtsp_url` (sub streams), `record_method` and `reencode`. They're
+  now kept.
+
 ## [2.2.5] - 2026-12-01
 
 ### Fixed
