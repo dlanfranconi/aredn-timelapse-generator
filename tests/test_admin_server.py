@@ -248,6 +248,25 @@ class ConfigServerTestCase(unittest.TestCase):
         )
         self.assertFalse(updated_data_yaml["global"]["ui"]["public_site"])
 
+    def test_site_settings_save_and_clear_carto_api_key(self):
+        def put(key):
+            return self.app.put(
+                "/api/global/deployment_name",
+                data=json.dumps({"deployment_name": "Mesh", "carto_api_key": key}),
+                content_type="application/json",
+            )
+
+        def saved_ui():
+            with open(self.temp_config_file.name, "r") as f:
+                return (yaml.safe_load(f)["global"] or {}).get("ui") or {}
+
+        self.assertEqual(put("  abc123-key  ").status_code, 200)
+        self.assertEqual(saved_ui()["carto_api_key"], "abc123-key")
+        self.assertEqual(put("has space").status_code, 400)
+        self.assertEqual(saved_ui()["carto_api_key"], "abc123-key")
+        self.assertEqual(put("").status_code, 200)
+        self.assertNotIn("carto_api_key", saved_ui())
+
     def test_update_camera_order_patches_global_ui(self):
         self.test_config_data["cameras"] = {
             "z-cam": {"url": "http://z"},

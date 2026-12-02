@@ -1730,3 +1730,13 @@ if __name__ == "__main__":
     # Need to setup absl flags before running tests if fenetre.py uses app.run() or defines its own flags
     # For this setup, we are mocking FLAGS directly.
     unittest.main()
+
+
+class CartoApiKeyConfigTest(unittest.TestCase):
+    def test_carto_api_key_is_accepted_and_trimmed(self):
+        from fenetre.config import _validate_global
+
+        errors = []
+        out = _validate_global({"ui": {"carto_api_key": "  k3y  "}}, errors)
+        self.assertEqual(out["ui"]["carto_api_key"], "k3y")
+        self.assertEqual(_validate_global({}, [])["ui"]["carto_api_key"], "")
