@@ -144,6 +144,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const adminConfirmPassword = document.getElementById('adminConfirmPassword');
     const siteNameInput = document.getElementById('siteNameInput');
     const sitePublicInput = document.getElementById('sitePublicInput');
+    const cartoApiKeyInput = document.getElementById('cartoApiKeyInput');
     const saveSiteNameBtn = document.getElementById('saveSiteNameBtn');
     const newCameraName = document.getElementById('newCameraName');
     const newCameraDisplayName = document.getElementById('newCameraDisplayName');
@@ -604,6 +605,7 @@ document.addEventListener('DOMContentLoaded', () => {
     function syncSiteInputsFromConfig(configData) {
         siteNameInput.value = (configData.global && configData.global.deployment_name) || 'fenetre.cam';
         setSiteAccessValue((((configData.global || {}).ui || {}).public_site !== false));
+        cartoApiKeyInput.value = (((configData.global || {}).ui || {}).carto_api_key) || '';
     }
 
     function applySiteInputsToConfig(configData) {
@@ -613,6 +615,12 @@ document.addEventListener('DOMContentLoaded', () => {
             configData.global.deployment_name = siteName;
         }
         configData.global.ui.public_site = sitePublicValue();
+        const cartoApiKey = cartoApiKeyInput.value.trim();
+        if (cartoApiKey) {
+            configData.global.ui.carto_api_key = cartoApiKey;
+        } else {
+            delete configData.global.ui.carto_api_key;
+        }
     }
 
     function syncSiteInputsToRenderedConfig() {
@@ -3366,6 +3374,12 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         updatedConfig.global.deployment_name = siteName;
         updatedConfig.global.ui.public_site = sitePublicValue();
+        const cartoApiKey = cartoApiKeyInput.value.trim();
+        if (cartoApiKey) {
+            updatedConfig.global.ui.carto_api_key = cartoApiKey;
+        } else {
+            delete updatedConfig.global.ui.carto_api_key;
+        }
         setStatus('Saving site settings...', 'info');
         try {
             const response = await fetch('/api/global/deployment_name', {
@@ -3374,6 +3388,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 body: JSON.stringify({
                     deployment_name: siteName,
                     public_site: sitePublicValue(),
+                    carto_api_key: cartoApiKey,
                 }),
             });
             if (!response.ok) {

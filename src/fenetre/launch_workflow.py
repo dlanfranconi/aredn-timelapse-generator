@@ -282,12 +282,52 @@ def _store_cached_schedule(url: str, path: str | None, raw_data: Any) -> None:
             os.remove(tmp_path)
 
 
+# Around a matching launch the schedule is checked more often, so a hold or
+# scrub announced in the last minutes moves the recording window in time.
+# The free schedule API allows about 15 requests an hour, so this stays at
+# 5 minutes or more.
+NEAR_LAUNCH_REFRESH_S = 300
+NEAR_LAUNCH_LEAD_S = 30 * 60
+
+
+def _near_matching_launch(
+    workflow: Dict[str, Any], raw_data: Any, now_ts: float | None = None
+) -> bool:
+    now_ts = time.time() if now_ts is None else now_ts
+    try:
+        events = _events_from_raw(raw_data)
+    except LaunchWorkflowError:
+        return False
+    default_post = int(workflow.get("default_post_seconds") or 600)
+    for event in events:
+        for _plan_id, plan in _plans(workflow):
+            if not _bool_config(plan.get("enabled"), True):
+                continue
+            if not _event_matches(event, plan.get("match") or {}):
+                continue
+            launch_ts = float(event["launch_timestamp"])
+            post = int(plan.get("post_seconds") or default_post)
+            if launch_ts - NEAR_LAUNCH_LEAD_S <= now_ts <= launch_ts + post + 600:
+                return True
+    return False
+
+
 def _fetch_schedule_url(workflow: Dict[str, Any], config: Dict[str, Any] | None) -> Any:
     url = str(workflow.get("schedule_url"))
     max_age = max(60, int(float(workflow.get("refresh_interval_s") or 300)))
     path = _schedule_cache_path(config)
     with _schedule_cache_lock:
         cached = _load_cached_schedule(url, path)
+        if cached and _near_matching_launch(workflow, cached.get("data")):
+            near_refresh = max(
+                120,
+                int(
+                    float(
+                        workflow.get("near_launch_refresh_s") or NEAR_LAUNCH_REFRESH_S
+                    )
+                ),
+            )
+            max_age = min(max_age, near_refresh)
         if cached and time.time() - float(cached.get("fetched_at") or 0) < max_age:
             return cached["data"]
         try:
@@ -326,7 +366,10 @@ def _source_events(
         raw_data = _fetch_schedule_url(workflow, config)
     else:
         raw_data = []
+    return _events_from_raw(raw_data)
 
+
+def _events_from_raw(raw_data: Any) -> list[Dict[str, Any]]:
     if isinstance(raw_data, dict):
         if isinstance(raw_data.get("results"), list):
             raw_data = raw_data["results"]
@@ -803,43 +846,58 @@ def due_launch_actions(
     config: Dict[str, Any],
     now: datetime | None = None,
     state: Dict[str, Any] | None = None,
+    events: list[Dict[str, Any]] | None = None,
 ) -> list[Dict[str, Any]]:
     workflow = launch_workflow_config(config)
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     executed = ((state or {}).get("actions") or {}).keys()
     failures = (state or {}).get("failures") or {}
+    if events is None:
+        events = _source_events(workflow, config)
+    actions = []
+    for event in events:
+        for action in _event_actions(config, event):
+            due_at = _parse_datetime(action["due_at"])
+            if not due_at or due_at > now or action["key"] in executed:
+                continue
+            expires_at = _parse_datetime(action.get("expires_at"))
+            if expires_at and now > expires_at:
+                continue
+            attempts = failures.get(action["key"]) or {}
+            if int(attempts.get("count") or 0) >= MAX_ACTION_ATTEMPTS:
+                continue
+            actions.append(action)
+    return sorted(actions, key=lambda action: action["due_at"])
+
+
+def _event_actions(
+    config: Dict[str, Any], event: Dict[str, Any]
+) -> list[Dict[str, Any]]:
+    """Every action the enabled plans schedule for one launch, due or not."""
+    workflow = launch_workflow_config(config)
     default_pre = int(workflow.get("default_pre_seconds") or 60)
     default_post = int(workflow.get("default_post_seconds") or 600)
     cameras = config.get("cameras") or {}
     actions = []
-    for event in _source_events(workflow, config):
-        for plan_id, plan in _plans(workflow):
-            if not _bool_config(plan.get("enabled"), True):
+    for plan_id, plan in _plans(workflow):
+        if not _bool_config(plan.get("enabled"), True):
+            continue
+        if not _event_matches(event, plan.get("match") or {}):
+            continue
+        camera_plans = plan.get("cameras") or {}
+        if not isinstance(camera_plans, dict):
+            continue
+        pre_seconds = int(plan.get("pre_seconds") or default_pre)
+        post_seconds = int(plan.get("post_seconds") or default_post)
+        for camera_name, camera_plan in camera_plans.items():
+            if camera_name not in cameras or not isinstance(camera_plan, dict):
                 continue
-            if not _event_matches(event, plan.get("match") or {}):
-                continue
-            camera_plans = plan.get("cameras") or {}
-            if not isinstance(camera_plans, dict):
-                continue
-            pre_seconds = int(plan.get("pre_seconds") or default_pre)
-            post_seconds = int(plan.get("post_seconds") or default_post)
-            for camera_name, camera_plan in camera_plans.items():
-                if camera_name not in cameras or not isinstance(camera_plan, dict):
-                    continue
-                for action in _camera_plan_actions(
+            actions.extend(
+                _camera_plan_actions(
                     event, plan_id, camera_name, camera_plan, pre_seconds, post_seconds
-                ):
-                    due_at = _parse_datetime(action["due_at"])
-                    if not due_at or due_at > now or action["key"] in executed:
-                        continue
-                    expires_at = _parse_datetime(action.get("expires_at"))
-                    if expires_at and now > expires_at:
-                        continue
-                    attempts = failures.get(action["key"]) or {}
-                    if int(attempts.get("count") or 0) >= MAX_ACTION_ATTEMPTS:
-                        continue
-                    actions.append(action)
-    return sorted(actions, key=lambda action: action["due_at"])
+                )
+            )
+    return actions
 
 
 def _state_path(config: Dict[str, Any]) -> str | None:
@@ -1238,6 +1296,12 @@ LAUNCH_METADATA_FIELDS = (
 )
 
 
+def _launch_directory(config: Dict[str, Any], event: Dict[str, Any]) -> str:
+    work_dir = str((config.get("global") or {}).get("work_dir") or "/tmp")
+    launch_id = _slug(str(event.get("id") or event.get("name") or "launch"))
+    return os.path.join(work_dir, "launches", launch_id)
+
+
 def write_launch_metadata(config: Dict[str, Any], event: Dict[str, Any]) -> str | None:
     """Save the launch's name and time next to its recordings, so Past
     Launches can show "Falcon 9 | USSF-380" rather than the schedule ID."""
@@ -1245,7 +1309,7 @@ def write_launch_metadata(config: Dict[str, Any], event: Dict[str, Any]) -> str 
     if not work_dir or not isinstance(event, dict):
         return None
     launch_id = _slug(str(event.get("id") or event.get("name") or "launch"))
-    directory = os.path.join(work_dir, "launches", launch_id)
+    directory = _launch_directory(config, event)
     path = os.path.join(directory, LAUNCH_METADATA_FILENAME)
     metadata = {key: event.get(key) for key in LAUNCH_METADATA_FIELDS if event.get(key)}
     metadata["id"] = launch_id
@@ -2651,6 +2715,207 @@ def execute_launch_action(
     raise LaunchWorkflowError(f"Unsupported launch action kind '{kind}'.")
 
 
+# A launch that moves this much after its recording started is treated as a
+# scrub (or a hold long enough to recycle): the recording is stopped, its
+# footage deleted, and the launch recorded again at the new time. Shorter
+# slips while recording just move the stop time later.
+LAUNCH_SCRUB_SLIP_S = 15 * 60
+# Wrap-up steps to run when a launch is reset, keyed by the setup step that
+# made them necessary.
+RESET_WRAP_UP_KINDS = {"record_stop": "record_start", "resume_tour": "pause_tour"}
+FINALIZE_WAIT_S = 600
+
+
+def _event_action_keys(state: Dict[str, Any], event_id: str) -> list[str]:
+    prefix = f"{event_id}:"
+    return [key for key in (state.get("actions") or {}) if key.startswith(prefix)]
+
+
+def _run_wrap_up_actions(
+    config: Dict[str, Any],
+    state: Dict[str, Any],
+    actions: list[Dict[str, Any]],
+    active_view_counter: Callable[[str, str], int] | None,
+) -> list[Dict[str, Any]]:
+    executed = state.get("actions") or {}
+    results = []
+    for action in actions:
+        setup_kind = RESET_WRAP_UP_KINDS.get(action["kind"])
+        if not setup_kind or action["key"] in executed:
+            continue
+        setup_key = action["key"].rsplit(":", 1)[0] + f":{setup_kind}"
+        if setup_key not in executed:
+            continue
+        try:
+            result = execute_launch_action(
+                config, action, dry_run=False, active_view_counter=active_view_counter
+            )
+            results.append({"action": action["key"], "result": result})
+            executed[action["key"]] = {
+                "completed_at": datetime.now(timezone.utc).isoformat(),
+                "result": result,
+            }
+        except Exception as exc:
+            logger.warning("Wrap-up %s failed: %s", action["key"], exc)
+            results.append({"action": action["key"], "error": str(exc)})
+    return results
+
+
+def _wait_for_finalizing(directory: str, timeout_s: float) -> None:
+    prefix = os.path.abspath(directory) + os.sep
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        with _finalizing_lock:
+            busy = any(path.startswith(prefix) for path in _finalizing_paths)
+        if not busy:
+            return
+        time.sleep(2)
+
+
+def _delete_launch_footage(config: Dict[str, Any], event: Dict[str, Any]) -> list[str]:
+    directory = _launch_directory(config, event)
+    if not os.path.isdir(directory):
+        return []
+    _wait_for_finalizing(directory, FINALIZE_WAIT_S)
+    removed = []
+    for name in sorted(os.listdir(directory)):
+        path = os.path.join(directory, name)
+        if os.path.isfile(path) or os.path.islink(path):
+            try:
+                os.remove(path)
+                removed.append(name)
+            except OSError as exc:
+                logger.warning("Could not delete %s: %s", path, exc)
+    try:
+        os.rmdir(directory)
+    except OSError:
+        pass
+    return removed
+
+
+def handle_rescheduled_launches(
+    config: Dict[str, Any],
+    state: Dict[str, Any],
+    events: list[Dict[str, Any]],
+    now: datetime,
+    active_view_counter: Callable[[str, str], int] | None = None,
+) -> list[Dict[str, Any]]:
+    """Handle launches whose time moved after their recording started.
+
+    A short hold while recording needs nothing: the stop time follows the
+    launch time. A scrub, a long hold, or a new time announced after the
+    recording already ended stops the recording, deletes its footage (it
+    can't contain the launch) and clears the launch's actions so it records
+    again at the new time. A launch that drops off the schedule mid-recording
+    is stopped but its footage kept, since we can't tell why it went away.
+    Returns what was done, for logging.
+    """
+    attempts = state.get("launch_attempts") or {}
+    if not attempts:
+        return []
+    now_ts = now.timestamp()
+    by_id = {event["id"]: event for event in events}
+    executed = state.setdefault("actions", {})
+    changes = []
+    for event_id, attempt in list(attempts.items()):
+        recorded_ts = float(attempt.get("launch_timestamp") or 0)
+        stopped = any(
+            key.endswith(":record_stop") for key in _event_action_keys(state, event_id)
+        )
+        current = by_id.get(event_id)
+        if current is None:
+            if now_ts > recorded_ts + 2 * 86400:
+                attempts.pop(event_id, None)
+            elif not stopped and now_ts > recorded_ts + LAUNCH_SCRUB_SLIP_S:
+                stored = attempt.get("event") or {}
+                if stored:
+                    wrap_up = _run_wrap_up_actions(
+                        config,
+                        state,
+                        _event_actions(config, stored),
+                        active_view_counter,
+                    )
+                    logger.warning(
+                        "Launch %s dropped off the schedule while recording; "
+                        "stopped recording and kept the footage.",
+                        attempt.get("name") or event_id,
+                    )
+                    changes.append(
+                        {"launch": event_id, "change": "missing", "wrap_up": wrap_up}
+                    )
+            continue
+
+        new_ts = float(current["launch_timestamp"])
+        slip = new_ts - recorded_ts
+        if slip < 60:
+            continue
+        actions = _event_actions(config, current)
+        setup_due = [
+            _parse_datetime(action["due_at"]).timestamp()
+            for action in actions
+            if action["kind"] in SETUP_ACTION_KINDS
+        ]
+        new_start_ts = min(setup_due) if setup_due else new_ts
+        if new_start_ts <= now_ts or (not stopped and slip < LAUNCH_SCRUB_SLIP_S):
+            # Still recording through a short hold (the stop moves with the
+            # launch), or the new time came in too late to record again.
+            if not stopped:
+                attempt["launch_timestamp"] = new_ts
+            continue
+
+        wrap_up = _run_wrap_up_actions(config, state, actions, active_view_counter)
+        removed = _delete_launch_footage(config, current)
+        for key in _event_action_keys(state, event_id):
+            executed.pop(key, None)
+        failures = state.get("failures") or {}
+        for key in [key for key in failures if key.startswith(f"{event_id}:")]:
+            failures.pop(key, None)
+        attempts.pop(event_id, None)
+        change = {
+            "launch": event_id,
+            "name": current.get("name"),
+            "change": "rescheduled",
+            "old_launch_time_utc": datetime.fromtimestamp(
+                recorded_ts, timezone.utc
+            ).isoformat(),
+            "new_launch_time_utc": current.get("launch_time_utc"),
+            "wrap_up": wrap_up,
+            "deleted_files": removed,
+            "at": now.isoformat(),
+        }
+        history = state.setdefault("launch_resets", [])
+        history.append({k: v for k, v in change.items() if k != "wrap_up"})
+        del history[:-20]
+        logger.warning(
+            "Launch %s moved from %s to %s after recording started; stopped "
+            "recording, deleted %d file(s), will record again at the new time.",
+            current.get("name") or event_id,
+            change["old_launch_time_utc"],
+            change["new_launch_time_utc"],
+            len(removed),
+        )
+        changes.append(change)
+    return changes
+
+
+def _remember_launch_attempt(
+    state: Dict[str, Any], action: Dict[str, Any], now: datetime
+) -> None:
+    event = action.get("event") or {}
+    event_id = event.get("id")
+    if not event_id:
+        return
+    state.setdefault("launch_attempts", {}).setdefault(
+        event_id,
+        {
+            "launch_timestamp": event.get("launch_timestamp"),
+            "name": event.get("name"),
+            "started_at": now.isoformat(),
+            "event": event,
+        },
+    )
+
+
 def run_due_launch_actions(
     config: Dict[str, Any],
     now: datetime | None = None,
@@ -2666,7 +2931,17 @@ def run_due_launch_actions(
     if not dry_run:
         supervise_local_rtsp_recorders()
     state = load_launch_state(config)
-    actions = due_launch_actions(config, now=now, state=state)
+    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    events = _source_events(workflow, config)
+    changes = []
+    attempts_before = json.dumps(
+        state.get("launch_attempts"), sort_keys=True, default=str
+    )
+    if not dry_run:
+        changes = handle_rescheduled_launches(
+            config, state, events, now, active_view_counter=active_view_counter
+        )
+    actions = due_launch_actions(config, now=now, state=state, events=events)
     results = []
     for action in actions:
         try:
@@ -2682,6 +2957,8 @@ def run_due_launch_actions(
                     "completed_at": datetime.now(timezone.utc).isoformat(),
                     "result": result,
                 }
+                if action["kind"] == "record_start":
+                    _remember_launch_attempt(state, action, now)
         except Exception as exc:
             results.append({"action": action, "error": str(exc)})
             if not dry_run:
@@ -2698,12 +2975,16 @@ def run_due_launch_actions(
                     MAX_ACTION_ATTEMPTS,
                     exc,
                 )
-    # Only write when something ran; this is checked every few seconds.
-    if not dry_run and actions:
+    # Only write when something changed; this is checked every few seconds.
+    attempts_changed = attempts_before != json.dumps(
+        state.get("launch_attempts"), sort_keys=True, default=str
+    )
+    if not dry_run and (actions or changes or attempts_changed):
         save_launch_state(config, state)
     return {
         "ok": True,
         "enabled": True,
         "dry_run": bool(dry_run),
         "actions": results,
+        "launch_changes": changes,
     }

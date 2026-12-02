@@ -2,6 +2,25 @@
 
 All notable changes to aredn-timelapse-server are documented in this file.
 
+## [2.2.4] - 2026-11-30
+
+### Added
+- Launch holds and scrubs: around a matched launch the schedule is checked
+  every 5 minutes (`near_launch_refresh_s`). If the launch moves 15 minutes or
+  more after recording started, or gets a new time after the recording ended,
+  the recording is stopped, that launch's footage deleted, and the launch
+  recorded again at the new time. Shorter holds just extend the recording.
+  A launch that drops off the schedule mid-recording is stopped and its
+  footage kept. Previously a scrub left recorders running until the new
+  launch time, or indefinitely if the launch disappeared.
+- "Map key" field in the admin Site section for a CARTO basemaps API key
+  (`global.ui.carto_api_key`), which the camera map's dark theme now needs.
+
+### Fixed
+- The camera map in dark mode showed "API KEY REQUIRED" tiles, since CARTO now
+  requires a key. Without a key, dark mode now uses the light OpenStreetMap
+  tiles. Based on upstream 00bb1bc.
+
 ## [2.2.3] - 2026-11-30
 
 ### Added

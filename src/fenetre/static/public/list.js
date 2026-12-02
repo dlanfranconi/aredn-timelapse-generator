@@ -73,6 +73,11 @@ const MAP_LIBRARY_FILES = {
     leaflet: 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js',
     markercluster: 'https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js',
 };
+// CARTO's dark tiles need an API key (global.ui.carto_api_key, set in the
+// admin Site section). Without one, dark mode uses the light OSM tiles
+// rather than tiles that just say "API key required".
+const CARTO_DARK_TILE_URL = 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png';
+let cartoApiKey = '';
 let map = null;
 let mapUnavailable = false;
 let pendingMapCameras = null;
@@ -635,11 +640,31 @@ passwordSubmit.addEventListener('click', changeOwnPassword);
     });
 });
 
+function cartoDarkTileUrl() {
+    return cartoApiKey ? `${CARTO_DARK_TILE_URL}?key=${encodeURIComponent(cartoApiKey)}` : CARTO_DARK_TILE_URL;
+}
+
+function desiredTileLayer(isDark) {
+    return isDark && cartoApiKey ? darkTileLayer : lightTileLayer;
+}
+
+function setCartoApiKey(apiKey) {
+    const key = String(apiKey || '').trim();
+    if (key === cartoApiKey) {
+        return;
+    }
+    cartoApiKey = key;
+    if (darkTileLayer) {
+        darkTileLayer.setUrl(cartoDarkTileUrl());
+    }
+    applyMapTheme(body.classList.contains('dark-mode'));
+}
+
 function applyMapTheme(isDark) {
     if (!map) {
         return;
     }
-    const desiredLayer = isDark ? darkTileLayer : lightTileLayer;
+    const desiredLayer = desiredTileLayer(isDark);
     if (desiredLayer === activeTileLayer) {
         return;
     }
@@ -656,13 +681,13 @@ function initMap() {
         minZoom: 0,
         attribution: '&copy; OpenStreetMap contributors'
     });
-    darkTileLayer = L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+    darkTileLayer = L.tileLayer(cartoDarkTileUrl(), {
         maxZoom: 18,
         minZoom: 0,
         subdomains: 'abcd',
         attribution: '&copy; OpenStreetMap contributors &copy; CARTO'
     });
-    activeTileLayer = body.classList.contains('dark-mode') ? darkTileLayer : lightTileLayer;
+    activeTileLayer = desiredTileLayer(body.classList.contains('dark-mode'));
     map = L.map('map', { layers: [activeTileLayer] }).setView([0, 0], 2);
 
     // Fall back to plain markers if the clustering plugin failed to load.
@@ -1906,6 +1931,7 @@ function updateAllCameras() {
             const uiConfig = (data.global && data.global.ui) || {};
             siteIsPublic = uiConfig.public_site !== false;
             updateHeaderLinks(uiConfig);
+            setCartoApiKey(uiConfig.carto_api_key);
 
             const cameras = data.cameras || [];
             const visibleCameraIds = new Set(cameras.map(camera => cameraId(camera)));

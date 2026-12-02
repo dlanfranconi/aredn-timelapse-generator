@@ -370,6 +370,7 @@ def _validate_global(cfg: Dict, errors) -> Dict:
             "linked_deployments",
             "map_privacy_radius_m",
             "map_privacy_jitter_m",
+            "carto_api_key",
         },
     )  # Add allowed keys for ui here
     ui_out["fullscreen_camera"] = _str(
@@ -441,6 +442,18 @@ def _validate_global(cfg: Dict, errors) -> Dict:
         default=1200.0,
         min_value=0.0,
     )
+    # CARTO's dark map tiles need a key; without one the dark theme falls
+    # back to the light OpenStreetMap tiles. It ends up in tile URLs in
+    # viewers' browsers, so it's a public client key, not a secret.
+    ui_out["carto_api_key"] = (
+        _str(
+            ui_cfg.get("carto_api_key"),
+            "global.ui.carto_api_key",
+            errors,
+            default="",
+        )
+        or ""
+    ).strip()
     ui_out["map_privacy_jitter_m"] = _float(
         ui_cfg.get("map_privacy_jitter_m"),
         "global.ui.map_privacy_jitter_m",

@@ -2431,6 +2431,23 @@ def update_deployment_name():
                     400,
                 )
             ui_config["public_site"] = bool(payload.get("public_site"))
+        if "carto_api_key" in payload:
+            ui_config = config["global"].setdefault("ui", {})
+            if not isinstance(ui_config, dict):
+                return (
+                    jsonify({"error": "Config key 'global.ui' must be a mapping."}),
+                    400,
+                )
+            carto_api_key = str(payload.get("carto_api_key") or "").strip()
+            if any(ch.isspace() for ch in carto_api_key) or len(carto_api_key) > 200:
+                return (
+                    jsonify({"error": "That doesn't look like a CARTO API key."}),
+                    400,
+                )
+            if carto_api_key:
+                ui_config["carto_api_key"] = carto_api_key
+            else:
+                ui_config.pop("carto_api_key", None)
         config_to_write = _merge_effective_config(raw_config, config)
         backup_path = _write_yaml_for_bind_mount(config_file_path, config_to_write)
         publish_result = _publish_public_artifacts(config)

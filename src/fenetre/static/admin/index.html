@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Fenetre Configuration</title>
-    <link rel="stylesheet" href="/static/admin/style.css?v=20261130-night">
+    <link rel="stylesheet" href="/static/admin/style.css?v=20261201-carto">
 </head>
 <body>
     <script src="/static/admin/theme.js?v=20261130-night"></script>
@@ -38,7 +38,10 @@
                 <option value="public">Public</option>
                 <option value="private">Private</option>
             </select>
+            <label for="cartoApiKeyInput">Map key</label>
+            <input id="cartoApiKeyInput" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="CARTO key (optional)">
             <button id="saveSiteNameBtn" type="button" disabled>Save site settings</button>
+            <p class="field-help">The camera map's dark theme uses CARTO tiles, which need a free key from <a href="https://carto.com/basemaps/apikey" target="_blank" rel="noopener">carto.com/basemaps/apikey</a>. Without one, the map uses the light OpenStreetMap tiles in dark mode too. The key is visible to viewers in the map's tile requests, so use a basemaps-only key.</p>
         </section>
 
         <section class="quick-settings system-monitor" aria-live="off" data-collapsible="system">
@@ -516,6 +519,6 @@
         <footer id="appFooter" class="app-footer"></footer>
     </div>
 
-    <script src="/static/admin/app.js?v=20261129-collapsible"></script>
+    <script src="/static/admin/app.js?v=20261201-carto"></script>
 </body>
 </html>
