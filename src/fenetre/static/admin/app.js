@@ -1715,14 +1715,38 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
-    function collectLaunchCameraPlans() {
+    // Settings the launch editor shows. Anything else already in a camera's
+    // plan or record (e.g. record.rtsp_url for a sub stream, record_method,
+    // reencode, timeouts) is kept as is instead of being dropped on save.
+    const LAUNCH_CAMERA_PLAN_UI_KEYS = ['preset', 'image_profile', 'pause_tour', 'resume_tour', 'record'];
+    const LAUNCH_RECORD_UI_KEYS = [
+        'download_path', 'download_delay_seconds', 'skip_when_full_viewers',
+        'start_url', 'stop_url', 'download_url', 'vendor', 'scheme', 'http_port',
+        'channel', 'stream_type', 'manual_record', 'manual_record_duration_s',
+        'download_method',
+    ];
+
+    function withoutKeys(source, keys) {
+        const result = {};
+        if (source && typeof source === 'object' && !Array.isArray(source)) {
+            Object.keys(source).forEach(key => {
+                if (!keys.includes(key)) {
+                    result[key] = structuredClone(source[key]);
+                }
+            });
+        }
+        return result;
+    }
+
+    function collectLaunchCameraPlans(previousCameras = {}) {
         const cameras = {};
         launchCameraPlans.querySelectorAll('.launch-camera-card').forEach(card => {
             if (!card.querySelector('.launch-camera-use').checked) {
                 return;
             }
             const cameraName = card.dataset.camera;
-            const cameraPlan = {};
+            const previousCameraPlan = (previousCameras && previousCameras[cameraName]) || {};
+            const cameraPlan = withoutKeys(previousCameraPlan, LAUNCH_CAMERA_PLAN_UI_KEYS);
             const presetInput = card.querySelector('.launch-camera-preset');
             const preset = presetInput ? presetInput.value.trim() : '';
             const imageProfile = card.querySelector('.launch-camera-image-profile').value.trim();
@@ -1738,7 +1762,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 cameraPlan.resume_tour = true;
             }
             if (card.querySelector('.launch-camera-record').checked) {
-                cameraPlan.record = collectLaunchRecordFromCard(card);
+                cameraPlan.record = {
+                    ...withoutKeys(previousCameraPlan.record, LAUNCH_RECORD_UI_KEYS),
+                    ...collectLaunchRecordFromCard(card),
+                };
             }
             cameras[cameraName] = cameraPlan;
         });
@@ -1782,7 +1809,7 @@ document.addEventListener('DOMContentLoaded', () => {
             },
             pre_seconds: intInputValue(launchPreSeconds, 60),
             post_seconds: intInputValue(launchPostSeconds, 900),
-            cameras: collectLaunchCameraPlans()
+            cameras: collectLaunchCameraPlans(previousPlan.cameras)
         };
     }
 
@@ -3647,8 +3674,10 @@ document.addEventListener('DOMContentLoaded', () => {
                     const key = formFieldName(child);
                     if (child.dataset.type === 'array') {
                         currentObject[key] = [];
-                        // Iterate over array item containers
-                        Array.from(child.querySelectorAll(':scope > .array-item')).forEach(itemDiv => {
+                        // Iterate over array item containers. Collapsible
+                        // sections wrap them in .collapsible-content; without
+                        // looking inside it every list saved as [].
+                        Array.from(child.querySelectorAll(':scope > .array-item, :scope > .collapsible-content > .array-item')).forEach(itemDiv => {
                             let itemValue = {}; // Assume array items that are not primitive are objects
                             // Check if the itemDiv's direct children suggest it's a simple primitive
                             // This check might need to be more robust based on how renderConfigForm structures primitives in arrays
@@ -3658,9 +3687,12 @@ document.addEventListener('DOMContentLoaded', () => {
                                 // If the direct input's key is exactly the itemKey (e.g. "myArray[0]")
                                 // it means it's an array of primitives.
                                 // An object item would have inputs like "myArray[0].property"
-                                const isKeySimpleArrayIndex = !Object.values(directPrimitiveInput.dataset).some(val => val.includes('.'));
-                                if (directPrimitiveInput.dataset.key && directPrimitiveInput.dataset.key.endsWith(`[${itemDiv.dataset.index}]` ) && isKeySimpleArrayIndex) {
-                                     isPrimitiveArrayItem = true;
+                                // A primitive item's key ends in "[n]" (e.g.
+                                // "global.ui.camera_order[0]"); an object item's
+                                // inputs end in "[n].property". Dots earlier in
+                                // the path don't matter.
+                                if (/\[\d+\]$/.test(directPrimitiveInput.dataset.key || '')) {
+                                    isPrimitiveArrayItem = true;
                                 }
                             }
 
