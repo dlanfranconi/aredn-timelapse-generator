@@ -2,6 +2,18 @@
 
 All notable changes to aredn-timelapse-server are documented in this file.
 
+## [2.2.5] - 2026-12-01
+
+### Fixed
+- A config save could wipe most of `config.yaml`. Saves rewrite the
+  bind-mounted file in place, and a login check that read it mid-write saw a
+  truncated file with no users section, added a default `admin` account, and
+  saved the half-file back. In production this left only the first half of
+  the cameras, and fenetre wouldn't start on the next restart. Config reads
+  and writes now take a file lock (`fenetre/config_file.py`), and the
+  default-admin check leaves a config with no `global` section alone instead
+  of overwriting it.
+
 ## [2.2.4] - 2026-11-30
 
 ### Added

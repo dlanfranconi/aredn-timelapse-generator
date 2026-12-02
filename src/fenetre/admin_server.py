@@ -22,6 +22,12 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from prometheus_client import REGISTRY, Counter, Gauge, generate_latest
 from werkzeug.exceptions import BadRequest
 
+from fenetre.config_file import (
+    load_config_yaml,
+    locked_config,
+    read_locked,
+    write_locked,
+)
 from fenetre.auth import (
     ADMIN_ROLES,
     authenticate_config_user_record,
@@ -543,8 +549,7 @@ def _load_raw_config():
     config_file_path = _config_file_path()
     if not os.path.exists(config_file_path):
         raise FileNotFoundError(f"Configuration file not found: {config_file_path}")
-    with open(config_file_path, "r") as f:
-        return yaml.safe_load(f) or {}
+    return load_config_yaml(config_file_path)
 
 
 def _get_effective_config(raw_config: dict) -> dict:
@@ -645,18 +650,17 @@ def _write_yaml_for_bind_mount(config_file_path: str, config_data: dict) -> str 
     """Write config safely when config.yaml is a Docker bind-mounted file.
 
     os.replace(tmp, config.yaml) can fail with EBUSY on single-file bind mounts, so
-    we keep a timestamped backup and then truncate/write/fsync the mounted file.
+    we keep a timestamped backup and then rewrite the mounted file in place,
+    holding an exclusive lock so no reader sees it half-written (see
+    config_file.py).
     """
-    backup_path = _backup_config(config_file_path, _config_backup_dir(config_data))
     rendered = yaml.safe_dump(
         config_data, sort_keys=False, default_flow_style=False, indent=2
     )
-    with open(config_file_path, "w") as f:
-        f.write(rendered)
-        f.flush()
-        os.fsync(f.fileno())
-    with open(config_file_path, "r") as f:
-        written_config = yaml.safe_load(f) or {}
+    with locked_config(config_file_path, exclusive=True) as handle:
+        backup_path = _backup_config(config_file_path, _config_backup_dir(config_data))
+        write_locked(handle, rendered)
+        written_config = yaml.safe_load(read_locked(handle)) or {}
     if written_config != config_data:
         raise IOError(
             f"Configuration write verification failed for {config_file_path}."

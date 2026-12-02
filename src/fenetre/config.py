@@ -6,6 +6,8 @@ from typing import Any, Dict, Tuple, Optional
 
 import yaml
 
+from fenetre.config_file import load_config_yaml
+
 from fenetre.log_sanitizer import sanitize_text_for_logs
 
 logger = logging.getLogger(__name__)
@@ -1702,8 +1704,7 @@ def _extract_sections(config: Dict) -> Tuple[Dict, Dict, Dict, Dict, Dict]:
 
 def config_load(config_file_path: str) -> Tuple[Dict, Dict, Dict, Dict, Dict]:
     try:
-        with open(config_file_path, "r") as f:
-            raw = yaml.safe_load(f) or {}
+        raw = load_config_yaml(config_file_path)
     except FileNotFoundError:
         logger.error(f"Configuration file {config_file_path} not found.")
         # Return 5 empty sections to maintain unpacking compatibility

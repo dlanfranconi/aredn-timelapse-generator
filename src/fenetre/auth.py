@@ -1,12 +1,22 @@
 import argparse
-import errno
 import getpass
 import hmac
+import logging
 import os
 from datetime import datetime, timezone
 
 import yaml
 from werkzeug.security import check_password_hash, generate_password_hash
+
+from fenetre.config_file import (
+    load_config_yaml,
+    locked_config,
+    read_locked,
+    write_config_text,
+    write_locked,
+)
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_ADMIN_USERNAME = "admin"
 DEFAULT_ADMIN_PASSWORD = "admin"
@@ -25,8 +35,7 @@ def effective_user_role(user: dict | None) -> str:
 def _load_raw_config(config_file_path: str) -> dict:
     if not os.path.exists(config_file_path):
         raise FileNotFoundError(f"Configuration file not found: {config_file_path}")
-    with open(config_file_path, "r") as f:
-        return yaml.safe_load(f) or {}
+    return load_config_yaml(config_file_path)
 
 
 def _get_effective_config(raw_config: dict) -> dict:
@@ -44,22 +53,7 @@ def _merge_effective_config(raw_config: dict, effective_config: dict) -> dict:
 
 
 def _write_yaml(config_file_path: str, raw_config: dict) -> None:
-    tmp_path = f"{config_file_path}.tmp"
-    with open(tmp_path, "w") as f:
-        yaml.safe_dump(raw_config, f, sort_keys=False)
-    try:
-        os.replace(tmp_path, config_file_path)
-    except OSError as exc:
-        if exc.errno not in {errno.EBUSY, errno.EXDEV}:
-            raise
-        # Single-file Docker bind mounts can reject atomic replace. Fall back to
-        # updating the mounted file in place so first-run admin bootstrap works.
-        with open(config_file_path, "w") as f:
-            yaml.safe_dump(raw_config, f, sort_keys=False)
-        try:
-            os.remove(tmp_path)
-        except FileNotFoundError:
-            pass
+    write_config_text(config_file_path, yaml.safe_dump(raw_config, sort_keys=False))
 
 
 def hash_password(password: str) -> str:
@@ -81,12 +75,39 @@ def verify_password(user: dict, password: str) -> bool:
 
 
 def ensure_default_admin_user(config_file_path: str) -> bool:
-    """Create admin/admin only for configs that do not have a users block yet."""
-    raw_config = _load_raw_config(config_file_path)
-    config = _get_effective_config(raw_config)
-    if "users" in config:
-        return False
+    """Create admin/admin only for configs that do not have a users block yet.
 
+    The check and the write happen under one exclusive lock, so a save in
+    progress can't be read half-written (see config_file.py). A config with
+    content but no global section is treated as damaged and left alone
+    rather than "fixed" by writing it back with a default admin.
+    """
+    if not os.path.exists(config_file_path):
+        raise FileNotFoundError(f"Configuration file not found: {config_file_path}")
+    with locked_config(config_file_path, exclusive=True) as handle:
+        raw_config = yaml.safe_load(read_locked(handle)) or {}
+        config = _get_effective_config(raw_config)
+        if "users" in config:
+            return False
+        if config and not isinstance(config.get("global"), dict):
+            logger.error(
+                "%s has no 'global' section and no users; it looks incomplete, "
+                "so no default admin was added. Restore it from "
+                "config_backups/ under work_dir.",
+                config_file_path,
+            )
+            return False
+        _add_default_admin(config)
+        write_locked(
+            handle,
+            yaml.safe_dump(
+                _merge_effective_config(raw_config, config), sort_keys=False
+            ),
+        )
+    return True
+
+
+def _add_default_admin(config: dict) -> None:
     config["users"] = {
         DEFAULT_ADMIN_USERNAME: {
             "role": "superadmin",
@@ -98,8 +119,6 @@ def ensure_default_admin_user(config_file_path: str) -> bool:
             "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
     }
-    _write_yaml(config_file_path, _merge_effective_config(raw_config, config))
-    return True
 
 
 def authenticate_config_user(
