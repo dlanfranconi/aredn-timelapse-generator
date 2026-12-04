@@ -177,6 +177,10 @@ document.addEventListener('DOMContentLoaded', () => {
     const addNewCameraPtzPresetBtn = document.getElementById('addNewCameraPtzPresetBtn');
     const toggleNewCameraUrlBtn = document.getElementById('toggleNewCameraUrlBtn');
     const toggleNewCameraSnapshotPasswordBtn = document.getElementById('toggleNewCameraSnapshotPasswordBtn');
+    const newCameraPtzPassword = document.getElementById('newCameraPtzPassword');
+    const toggleNewCameraPtzPasswordBtn = document.getElementById('toggleNewCameraPtzPasswordBtn');
+    // Same length whatever the password, so the mask doesn't give it away.
+    const SAVED_PASSWORD_MASK = '******************';
     const toggleNewCameraRtspUrlBtn = document.getElementById('toggleNewCameraRtspUrlBtn');
     const toggleNewCameraPtzRtspUrlBtn = document.getElementById('toggleNewCameraPtzRtspUrlBtn');
     const loadNewCameraPtzPresetsBtn = document.getElementById('loadNewCameraPtzPresetsBtn');
@@ -447,6 +451,7 @@ document.addEventListener('DOMContentLoaded', () => {
     toggleNewCameraUrlBtn.addEventListener('click', () => toggleSensitiveInput(newCameraUrl, toggleNewCameraUrlBtn));
     toggleNewCameraSnapshotPasswordBtn.addEventListener('click', () => toggleSensitiveInput(newCameraSnapshotPassword, toggleNewCameraSnapshotPasswordBtn));
     toggleNewCameraRtspUrlBtn.addEventListener('click', () => toggleSensitiveInput(newCameraRtspUrl, toggleNewCameraRtspUrlBtn));
+    toggleNewCameraPtzPasswordBtn.addEventListener('click', togglePtzPassword);
     toggleNewCameraPtzRtspUrlBtn.addEventListener('click', () => toggleSensitiveInput(newCameraPtzRtspUrl, toggleNewCameraPtzRtspUrlBtn));
     loadNewCameraPtzPresetsBtn.addEventListener('click', loadNewCameraPtzPresets);
     addNewCameraPtzPresetBtn.addEventListener('click', () => appendPtzPresetRow({ name: '', token: '', id: '' }));
@@ -461,17 +466,24 @@ document.addEventListener('DOMContentLoaded', () => {
         syncCaptureStreamFields();
         resetNewCameraTest();
     });
-    newCameraUrl.addEventListener('input', resetNewCameraTest);
+    newCameraUrl.addEventListener('input', () => {
+        // Typed by hand: stop rewriting it from the template.
+        delete newCameraUrl.dataset.template;
+        resetNewCameraTest();
+    });
     newCameraSnapshotUsername.addEventListener('input', () => {
-        applySelectedRtspTemplate();
+        refreshTemplateUrls();
         resetNewCameraTest();
     });
     newCameraSnapshotPassword.addEventListener('input', () => {
-        applySelectedRtspTemplate();
+        refreshTemplateUrls();
         resetNewCameraTest();
     });
     newCameraSnapshotAuthType.addEventListener('change', resetNewCameraTest);
-    newCameraRtspUrl.addEventListener('input', resetNewCameraTest);
+    newCameraRtspUrl.addEventListener('input', () => {
+        delete newCameraRtspUrl.dataset.template;
+        resetNewCameraTest();
+    });
     newCameraPtzRtspUrl.addEventListener('input', resetNewCameraTest);
     testNewCameraBtn.addEventListener('click', testNewCameraSnapshot);
     confirmNewCameraBtn.addEventListener('click', confirmNewCameraAdd);
@@ -2302,6 +2314,8 @@ document.addEventListener('DOMContentLoaded', () => {
         setSelectValue('newCameraSnapshotAuthType', 'basic');
         setInputValue('newCameraRtspUrl', '');
         setInputValue('newCameraPtzRtspUrl', '');
+        delete newCameraUrl.dataset.template;
+        delete newCameraRtspUrl.dataset.template;
         resetSensitiveInput(newCameraUrl, toggleNewCameraUrlBtn);
         resetSensitiveInput(newCameraSnapshotPassword, toggleNewCameraSnapshotPasswordBtn);
         resetSensitiveInput(newCameraRtspUrl, toggleNewCameraRtspUrlBtn);
@@ -2351,7 +2365,7 @@ document.addEventListener('DOMContentLoaded', () => {
         setInputValue('newCameraPtzHost', '');
         setInputValue('newCameraPtzPort', 80);
         setInputValue('newCameraPtzUsername', '');
-        setInputValue('newCameraPtzPassword', '');
+        setPtzPasswordField(false);
         setInputValue('newCameraPtzProfileToken', '');
         renderPtzPresetEditor([]);
         applyNewCameraTemplate();
@@ -2421,6 +2435,8 @@ document.addEventListener('DOMContentLoaded', () => {
         setInputValue('newCameraRtspUrl', camera.rtsp_url || '');
         setInputValue('newCameraPtzRtspUrl', camera.ptz_rtsp_url || '');
         applyCameraTemplateSelection(camera);
+        rememberTemplate(newCameraUrl, camera.url || '');
+        rememberTemplate(newCameraRtspUrl, camera.rtsp_url || '');
         setInputValue('newCameraTimeout', camera.timeout_s ?? 15);
         setInputValue('newCameraFailureRetry', camera.capture_failure_interval_s ?? 60);
         setSelectValue('newCameraVisibility', visibilityForCamera(camera));
@@ -2478,7 +2494,7 @@ document.addEventListener('DOMContentLoaded', () => {
         setInputValue('newCameraPtzHost', ptz.host || ptz.ip || '');
         setInputValue('newCameraPtzPort', ptz.port ?? 80);
         setInputValue('newCameraPtzUsername', ptz.username || '');
-        setInputValue('newCameraPtzPassword', '');
+        setPtzPasswordField(Boolean(ptz.password));
         setInputValue('newCameraPtzProfileToken', ptz.profile_token || '');
         renderPtzPresetEditor(ptz.presets || []);
         syncAllOptionGroups();
@@ -2769,6 +2785,50 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
+    // The saved ONVIF password never sits in the page: an empty field with a
+    // fixed-length mask means "keep the saved one", and Show asks the server
+    // for it.
+    function setPtzPasswordField(hasSavedPassword) {
+        newCameraPtzPassword.value = '';
+        newCameraPtzPassword.type = 'password';
+        newCameraPtzPassword.placeholder = hasSavedPassword ? SAVED_PASSWORD_MASK : '';
+        newCameraPtzPassword.classList.toggle('saved-password', hasSavedPassword);
+        delete newCameraPtzPassword.dataset.revealed;
+        toggleNewCameraPtzPasswordBtn.textContent = 'Show';
+    }
+
+    async function togglePtzPassword() {
+        const input = newCameraPtzPassword;
+        if (input.type !== 'password') {
+            if (input.dataset.revealed !== undefined && input.value === input.dataset.revealed) {
+                setPtzPasswordField(true);
+            } else {
+                input.type = 'password';
+                toggleNewCameraPtzPasswordBtn.textContent = 'Show';
+            }
+            return;
+        }
+        if (!input.value && editingCameraName && input.classList.contains('saved-password')) {
+            toggleNewCameraPtzPasswordBtn.disabled = true;
+            try {
+                const response = await fetch(`/api/camera/${encodeURIComponent(editingCameraName)}/ptz_password`, { method: 'POST' });
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok) {
+                    throw new Error(data.error || `HTTP ${response.status}`);
+                }
+                input.value = data.password || '';
+                input.dataset.revealed = input.value;
+            } catch (error) {
+                setCameraModalStatus(`Couldn't show the ONVIF password: ${error.message}`, 'error');
+                return;
+            } finally {
+                toggleNewCameraPtzPasswordBtn.disabled = false;
+            }
+        }
+        input.type = 'text';
+        toggleNewCameraPtzPasswordBtn.textContent = 'Hide';
+    }
+
     function resetSensitiveInput(input, toggle) {
         input.type = 'password';
         toggle.textContent = 'Show';
@@ -2784,6 +2844,38 @@ document.addEventListener('DOMContentLoaded', () => {
         return Object.values(CAMERA_TEMPLATE_GROUPS).flatMap(group => (
             (group[kind] || []).flatMap(template => [template.url, renderCameraTemplateUrl(template.url)])
         ));
+    }
+
+    const CREDENTIAL_PLACEHOLDER = /USERNAME|PASSWORD/;
+
+    // A URL that came from a template (or still has USERNAME/PASSWORD in it)
+    // remembers its template, so typing credentials keeps it up to date.
+    function rememberTemplate(input, templateUrl) {
+        if (templateUrl && CREDENTIAL_PLACEHOLDER.test(templateUrl)) {
+            input.dataset.template = templateUrl;
+        } else {
+            delete input.dataset.template;
+        }
+    }
+
+    function refreshTemplateUrls() {
+        [newCameraUrl, newCameraRtspUrl].forEach(input => {
+            if (input.dataset.template) {
+                input.value = renderCameraTemplateUrl(input.dataset.template);
+            }
+        });
+    }
+
+    // Last pass before sending: fill any placeholder left in a URL the user
+    // edited by hand. A blank password is left for the server, which fills
+    // it from the saved camera.
+    function fillCredentialPlaceholders(value) {
+        let url = String(value || '');
+        const username = newCameraSnapshotUsername.value.trim();
+        const password = newCameraSnapshotPassword.value;
+        if (username) url = url.replaceAll('USERNAME', encodeURIComponent(username));
+        if (password) url = url.replaceAll('PASSWORD', encodeURIComponent(password));
+        return url;
     }
 
     function renderCameraTemplateUrl(templateUrl) {
@@ -2907,6 +2999,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const knownSnapshotUrls = allTemplateUrls('snapshots');
         if (force || !newCameraUrl.value || knownSnapshotUrls.includes(newCameraUrl.value)) {
             newCameraUrl.value = renderCameraTemplateUrl(template.url);
+            rememberTemplate(newCameraUrl, template.url);
             if (template.auth) {
                 newCameraSnapshotAuthType.value = template.auth;
             }
@@ -2921,6 +3014,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const knownRtspUrls = allTemplateUrls('rtsp');
         if (force || !newCameraRtspUrl.value || knownRtspUrls.includes(newCameraRtspUrl.value)) {
             newCameraRtspUrl.value = renderCameraTemplateUrl(template.url);
+            rememberTemplate(newCameraRtspUrl, template.url);
             resetSensitiveInput(newCameraRtspUrl, toggleNewCameraRtspUrlBtn);
             resetNewCameraTest();
         }
@@ -2983,12 +3077,12 @@ document.addEventListener('DOMContentLoaded', () => {
             rtsp_template: newCameraRtspTemplate.value || '',
             description: newCameraDescription.value.trim(),
             capture_source: captureSource,
-            url: captureSource === 'snapshot' ? newCameraUrl.value.trim() : '',
+            url: captureSource === 'snapshot' ? fillCredentialPlaceholders(newCameraUrl.value.trim()) : '',
             snapshot_username: captureSource === 'snapshot' ? newCameraSnapshotUsername.value.trim() : '',
             snapshot_password: captureSource === 'snapshot' ? newCameraSnapshotPassword.value : '',
             snapshot_auth_type: newCameraSnapshotAuthType.value || 'basic',
-            rtsp_url: useRtspUrl ? newCameraRtspUrl.value.trim() : '',
-            ptz_rtsp_url: usePtzRtspUrl ? newCameraPtzRtspUrl.value.trim() : '',
+            rtsp_url: useRtspUrl ? fillCredentialPlaceholders(newCameraRtspUrl.value.trim()) : '',
+            ptz_rtsp_url: usePtzRtspUrl ? fillCredentialPlaceholders(newCameraPtzRtspUrl.value.trim()) : '',
             timeout_s: intValue('newCameraTimeout', 15),
             capture_failure_interval_s: intValue('newCameraFailureRetry', 60),
             public: visibility === 'public',
@@ -3109,7 +3203,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     snapshot_password: payload.snapshot_password,
                     snapshot_auth_type: payload.snapshot_auth_type,
                     rtsp_url: payload.rtsp_url,
-                    ptz_rtsp_url: payload.ptz_rtsp_url
+                    ptz_rtsp_url: payload.ptz_rtsp_url,
+                    camera_name: editingCameraName || ''
                 })
             });
             const result = await response.json();

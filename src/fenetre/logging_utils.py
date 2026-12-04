@@ -3,6 +3,8 @@ import os
 from logging.handlers import RotatingFileHandler
 from typing import Dict, Optional
 
+from fenetre.log_sanitizer import install_log_redaction
+
 COLOR_CODES = [
     "\033[31m",
     "\033[32m",
@@ -50,6 +52,7 @@ def setup_logging(
     log_max_bytes: int = 10000000,
     log_backup_count: int = 5,
 ) -> None:
+    install_log_redaction()
     formatter = ModuleColorFormatter(
         "%(levelname).1s%(asctime)s %(filename)s:%(lineno)d] %(message)s",
         datefmt="%m%d %H:%M:%S",

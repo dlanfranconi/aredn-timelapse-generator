@@ -31,7 +31,7 @@ This project started as a fork of [matfra/fenetre.cam](https://github.com/matfra
 
 Expose `8888` as the viewer-facing site. Do not expose a separate static nginx server directly over `/srv/fenetre/data`; that bypasses private-site login and per-camera visibility controls.
 
-**Only forward `8888` beyond a trusted network.** `1984` (go2rtc), `8889` (admin), and `8554`/`8555` (go2rtc RTSP/WebRTC) have no tie to Fenetre's own login or per-camera visibility rules — go2rtc is a separate service with no authentication of its own, so anyone who can reach `1984` gets a live view of every camera published to it (cameras marked `visibility: hidden` are excluded, but `public` and `authenticated` cameras are not). Keep those four ports on a trusted LAN/mesh/VPN only; if you need remote access, put a reverse proxy or tunnel in front of `8888` alone.
+**Only forward `8888` beyond a trusted network.** `1984` (go2rtc), `8889` (admin), and `8554`/`8555` (go2rtc RTSP/WebRTC) have no tie to Fenetre's own login or per-camera visibility rules — go2rtc is a separate service with no authentication of its own, so anyone who can reach `1984` can read every camera's RTSP URL, password included, from its API, and gets a live view of every camera published to it (cameras marked `visibility: hidden` are excluded, but `public` and `authenticated` cameras are not). Keep those four ports on a trusted LAN/mesh/VPN only; if you need remote access, put a reverse proxy or tunnel in front of `8888` alone.
 
 ## Quick Start With Docker
 
@@ -341,6 +341,8 @@ For that gap, and for deployments that leave `preload_ptz_streams` off to save b
 If `base_url` is blank, the public UI builds stream links from the current browser host and the configured go2rtc API port, for example `http://CURRENT_HOST:1984/stream.html?...`. Use `base_urls` for host-specific exceptions such as Cloudflare Tunnel hostnames. The key is the browser host for Fenetre, and the value is the go2rtc browser base URL. Set `base_url` only as a default for every browser host that does not match `base_urls`.
 
 For Cloudflare, use first-level stream hostnames such as `streams-aredncameras.aredn805.net`; multi-level names such as `streams.aredncameras.aredn805.net` are not covered by Cloudflare Universal SSL unless you add Total TLS, Advanced Certificate Manager, or a custom edge certificate. The `base_urls` key should normally be the Fenetre page host, and the value should be the go2rtc stream host. Browser login state is per hostname, so an authenticated local or Tailscale session does not authenticate `https://aredncameras.aredn805.net`; log in on the Cloudflare hostname before opening live streams because Fenetre does not publish stream URLs to anonymous users.
+
+**Only publish go2rtc's player paths on a stream hostname.** go2rtc's API lists every stream's source URL, camera password included, and accepts config changes. In the tunnel's Public Hostname for the stream host, set **Path** to `^/(stream\.html|video-stream\.js|video-rtc\.js|api/ws)$` so every other path falls through to the tunnel's 404 rule. Those four paths are all the live player uses. With a `config.yml`-managed tunnel, put the same regex in that ingress rule's `path:`.
 
 `rtsp_url` and `ptz_rtsp_url` have different jobs:
 

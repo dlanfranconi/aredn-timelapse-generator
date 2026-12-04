@@ -142,6 +142,56 @@ class ConfigServerTestCase(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 404)
 
+    def test_camera_url_placeholders_are_filled_from_credentials(self):
+        from fenetre.admin_server import _build_camera_config
+
+        _, camera = _build_camera_config(
+            {
+                "name": "cam9",
+                "capture_source": "snapshot",
+                "url": "http://cam/cgi-bin/api.cgi?cmd=Snap&user=USERNAME&password=PASSWORD",
+                "rtsp_url": "rtsp://USERNAME:PASSWORD@cam:554/main",
+                "snapshot_username": "admin",
+                "snapshot_password": "p@ss word",
+                "snapshot_auth_type": "digest",
+            }
+        )
+        self.assertEqual(
+            camera["url"],
+            "http://cam/cgi-bin/api.cgi?cmd=Snap&user=admin&password=p%40ss%20word",
+        )
+        self.assertEqual(camera["rtsp_url"], "rtsp://admin:p%40ss%20word@cam:554/main")
+        self.assertEqual(camera["http_auth"]["type"], "digest")
+
+        # Editing with the password field left blank uses the saved one.
+        _, camera = _build_camera_config(
+            {
+                "name": "cam9",
+                "capture_source": "snapshot",
+                "url": "http://cam/snap?u=USERNAME&p=PASSWORD",
+                "snapshot_username": "",
+                "snapshot_password": "",
+            },
+            {"http_auth": {"type": "basic", "username": "op", "password": "saved"}},
+        )
+        self.assertEqual(camera["url"], "http://cam/snap?u=op&p=saved")
+
+    def test_ptz_password_is_only_shown_on_request(self):
+        self.test_config_data["cameras"]["cam1"]["ptz"] = {
+            "enabled": True,
+            "host": "192.0.2.10",
+            "password": "onvif-secret",
+        }
+        with open(self.temp_config_file.name, "w") as f:
+            yaml.safe_dump(self.test_config_data, f)
+        response = self.app.post("/api/camera/cam1/ptz_password")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json(), {"password": "onvif-secret"})
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertEqual(
+            self.app.post("/api/camera/nope/ptz_password").status_code, 404
+        )
+
     def test_get_config_success(self):
         response = self.app.get("/config")
         self.assertEqual(response.status_code, 200)
