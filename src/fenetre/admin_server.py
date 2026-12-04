@@ -13,7 +13,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from io import BytesIO
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import requests
 import yaml
@@ -1392,11 +1392,44 @@ def _fetch_snapshot_bytes(
     )
 
 
+def _fill_url_credentials(value: str, username: str, password: str) -> str:
+    """Replace the USERNAME / PASSWORD placeholders camera templates use."""
+    value = str(value or "")
+    if username:
+        value = value.replace("USERNAME", quote(str(username), safe=""))
+    if password:
+        value = value.replace("PASSWORD", quote(str(password), safe=""))
+    return value
+
+
+def _snapshot_credentials(payload: dict, existing_camera: dict | None) -> tuple:
+    """Credentials from the camera dialog; a blank field keeps the saved one."""
+    existing_auth = (existing_camera or {}).get("http_auth") or {}
+    if not isinstance(existing_auth, dict):
+        existing_auth = {}
+    username = (payload.get("snapshot_username") or "").strip() or str(
+        existing_auth.get("username") or ""
+    )
+    password = payload.get("snapshot_password") or str(
+        existing_auth.get("password") or ""
+    )
+    return username, password
+
+
 def _build_camera_config(
     payload: dict, existing_camera: dict | None = None
 ) -> tuple[str, dict]:
     existing_camera = existing_camera or {}
     name = _slugify_camera_name(payload.get("name"))
+    fill_username, fill_password = _snapshot_credentials(payload, existing_camera)
+    payload = {
+        **payload,
+        **{
+            key: _fill_url_credentials(payload.get(key), fill_username, fill_password)
+            for key in ("url", "rtsp_url", "ptz_rtsp_url")
+            if payload.get(key)
+        },
+    }
     url = (payload.get("url") or "").strip()
     source_type = payload.get("capture_source") or ("rtsp" if not url else "snapshot")
     rtsp_url = (payload.get("rtsp_url") or "").strip()
@@ -2786,12 +2819,22 @@ def test_snapshot_url():
         )
         timeout_s = int(payload.get("timeout_s") or 15)
         cache_bust = bool(payload.get("cache_bust", True))
+        existing_camera = {}
+        existing_name = str(payload.get("camera_name") or "").strip()
+        if existing_name and _current_user_can_act_on_camera(existing_name):
+            _, effective = _load_effective_config_with_raw()
+            existing_camera = (effective.get("cameras") or {}).get(existing_name) or {}
+        username, password = _snapshot_credentials(payload, existing_camera)
+        url, rtsp_url, ptz_rtsp_url = (
+            _fill_url_credentials(value, username, password)
+            for value in (url, rtsp_url, ptz_rtsp_url)
+        )
         camera_config = {}
         if payload.get("snapshot_username") or payload.get("snapshot_password"):
             camera_config["http_auth"] = {
                 "type": payload.get("snapshot_auth_type") or "basic",
-                "username": payload.get("snapshot_username") or "",
-                "password": payload.get("snapshot_password") or "",
+                "username": username,
+                "password": password,
             }
         if capture_source == "rtsp" and (local_command or rtsp_url):
             image_bytes, content_type, size = _fetch_local_command_bytes(
@@ -3334,6 +3377,30 @@ def sync_ui():
         return jsonify(result), 200
     except Exception as e:
         return jsonify({"error": f"Error synchronizing UI files: {str(e)}"}), 500
+
+
+@app.route("/api/camera/<string:camera_name>/ptz_password", methods=["POST"])
+def reveal_ptz_password(camera_name):
+    """The saved ONVIF password, for the camera dialog's Show button.
+
+    The camera dialog doesn't receive it otherwise. POST, so the admin
+    server's same-origin check applies.
+    """
+    if not _current_user_can_act_on_camera(camera_name):
+        return jsonify({"error": "Not authorized for this camera."}), 403
+    _, config = _load_effective_config_with_raw()
+    camera = (config.get("cameras") or {}).get(camera_name)
+    if not isinstance(camera, dict):
+        return jsonify({"error": "Camera not found."}), 404
+    ptz_config = camera.get("ptz") if isinstance(camera.get("ptz"), dict) else {}
+    logger.info(
+        "ONVIF password for %s shown to %s",
+        camera_name,
+        (request.authorization.username if request.authorization else None) or "admin",
+    )
+    response = jsonify({"password": str(ptz_config.get("password") or "")})
+    response.headers["Cache-Control"] = "no-store"
+    return response, 200
 
 
 @app.route("/api/camera/<string:camera_name>/capture_for_ui", methods=["POST"])

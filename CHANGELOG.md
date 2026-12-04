@@ -2,6 +2,34 @@
 
 All notable changes to aredn-timelapse-server are documented in this file.
 
+## [2.3.1] - 2026-12-04
+
+### Security
+- The public site served every file in `work_dir`, including `config.yaml`
+  backups in `config_backups/` (camera passwords, admin password hashes, API
+  keys) and `launch_workflow_state.json` (camera URLs with passwords). It now
+  serves only the site's pages and assets, `cameras.json`, `photos/`,
+  `launches/` and `lib/`; everything else is a 404, for HEAD requests too.
+  If your public site is reachable from the internet, change your camera
+  passwords.
+- Passwords are removed from every log line and traceback, not only the
+  ones that were sanitized by hand. Camera ffmpeg output written to camera
+  logs is cleaned too, and Sunba-style `u=`/`p=` URL parameters are now
+  recognised.
+
+### Fixed
+- In the camera dialog, typing a username or password didn't update the
+  snapshot URL, and the RTSP URL stopped updating after the first
+  character, so URLs were saved with the literal `USERNAME`/`PASSWORD`
+  placeholders. Both now follow the credential fields, and the server fills
+  any leftover placeholder from the credentials (or the saved password when
+  the field is left blank), including for the Test button.
+
+### Changed
+- The ONVIF password in the camera dialog shows a fixed-length mask when one
+  is saved, with a Show/Hide button. The saved password is only sent to the
+  browser when Show is clicked.
+
 ## [2.3.0] - 2026-12-03
 
 ### Added

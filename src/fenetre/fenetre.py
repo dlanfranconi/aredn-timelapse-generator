@@ -83,6 +83,7 @@ from fenetre.auth import (
     effective_user_role,
     ensure_default_admin_user,
 )
+from fenetre.log_sanitizer import sanitize_bytes_for_logs
 from fenetre.camera_utils import (
     get_day_night_from_exif,
     format_shutter_speed,
@@ -801,7 +802,7 @@ def get_pic_from_local_command(
         stderr_output = s.stderr or b""
         if log_file_handler:
             with open(log_file_handler.baseFilename, "ab") as log_file:
-                log_file.write(stderr_output)
+                log_file.write(sanitize_bytes_for_logs(stderr_output))
                 if stderr_output and not stderr_output.endswith(b"\n"):
                     log_file.write(b"\n")
         else:
@@ -1656,6 +1657,28 @@ def canonical_request_path(path: str) -> str:
     return normalized
 
 
+# The public server's files live in work_dir, next to private state:
+# config backups, launch workflow state (camera URLs with passwords), the
+# schedule cache, test recordings and logs. Serve only what the site needs.
+_PUBLIC_DIRECTORIES = ("/photos/", "/launches/", "/lib/")
+_PUBLIC_TOP_LEVEL_SUFFIXES = (".html", ".css", ".js", ".svg", ".ico", ".png")
+_PUBLIC_TOP_LEVEL_FILES = {"/", "/cameras.json"}
+
+
+def is_public_file_path(canonical_path: str) -> bool:
+    if any(part.startswith(".") for part in canonical_path.split("/") if part):
+        return False
+    if canonical_path in _PUBLIC_TOP_LEVEL_FILES:
+        return True
+    if canonical_path.startswith(_PUBLIC_DIRECTORIES) or canonical_path + "/" in (
+        _PUBLIC_DIRECTORIES
+    ):
+        return True
+    return canonical_path.count("/") == 1 and canonical_path.lower().endswith(
+        _PUBLIC_TOP_LEVEL_SUFFIXES
+    )
+
+
 class FenetreHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
     # Byte-range support: browsers stream and seek <video> with Range
     # requests, and without 206 responses playback of a long launch
@@ -1663,6 +1686,11 @@ class FenetreHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
     _RANGE_PATTERN = re.compile(r"bytes=(\d*)-(\d*)")
 
     def send_head(self):
+        # Checked here rather than in do_GET so HEAD requests (which go
+        # straight to send_head) are covered too.
+        if not is_public_file_path(canonical_request_path(urlparse(self.path).path)):
+            self.send_error(404, "File not found")
+            return None
         path = self.translate_path(self.path)
         is_file = os.path.isfile(path)
         self._accept_ranges = is_file

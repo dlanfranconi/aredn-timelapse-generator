@@ -27,11 +27,30 @@ class RangeRequestTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.data = bytes(range(256)) * 40  # 10240 bytes
-        with open(os.path.join(self.tmp.name, "clip.mp4"), "wb") as f:
+        os.makedirs(os.path.join(self.tmp.name, "launches"))
+        with open(os.path.join(self.tmp.name, "launches", "clip.mp4"), "wb") as f:
             f.write(self.data)
         _Handler.root = self.tmp.name
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def test_private_work_dir_files_are_not_served(self):
+        for name in ("launch_workflow_state.json", "config.yaml.bak"):
+            with open(os.path.join(self.tmp.name, name), "w") as f:
+                f.write("secret")
+        for method in ("GET", "HEAD"):
+            for path in (
+                "/launch_workflow_state.json",
+                "/config.yaml.bak",
+                "/launches/../launch_workflow_state.json",
+                "/%2e%2e/launch_workflow_state.json",
+            ):
+                conn = http.client.HTTPConnection(*self.server.server_address)
+                conn.request(method, path)
+                response = conn.getresponse()
+                body = response.read()
+                self.assertEqual(response.status, 404, (method, path))
+                self.assertNotIn(b"secret", body)
 
     def tearDown(self):
         self.server.shutdown()
@@ -41,7 +60,7 @@ class RangeRequestTest(unittest.TestCase):
     def _get(self, range_header=None):
         conn = http.client.HTTPConnection(*self.server.server_address)
         headers = {"Range": range_header} if range_header else {}
-        conn.request("GET", "/clip.mp4", headers=headers)
+        conn.request("GET", "/launches/clip.mp4", headers=headers)
         response = conn.getresponse()
         body = response.read()
         conn.close()

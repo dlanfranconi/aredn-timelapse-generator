@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Fenetre Configuration</title>
-    <link rel="stylesheet" href="/static/admin/style.css?v=20261203-sun2">
+    <link rel="stylesheet" href="/static/admin/style.css?v=20261204-passwords">
 </head>
 <body>
     <script src="/static/admin/theme.js?v=20261130-night"></script>
@@ -422,7 +422,10 @@
                         <label for="newCameraPtzUsername">ONVIF username</label>
                         <input id="newCameraPtzUsername" type="text" autocomplete="off">
                         <label for="newCameraPtzPassword">ONVIF password</label>
-                        <input id="newCameraPtzPassword" type="password" autocomplete="new-password">
+                        <div class="inline-field">
+                            <input id="newCameraPtzPassword" type="password" autocomplete="new-password">
+                            <button id="toggleNewCameraPtzPasswordBtn" type="button">Show</button>
+                        </div>
                         <label for="newCameraPtzProfileToken">Profile token</label>
                         <input id="newCameraPtzProfileToken" type="text" autocomplete="off" placeholder="Optional">
                         <label>Presets</label>
@@ -534,7 +537,7 @@
         <footer id="appFooter" class="app-footer"></footer>
     </div>
 
-    <script src="/static/admin/app.js?v=20261201-save-fix"></script>
+    <script src="/static/admin/app.js?v=20261204-passwords"></script>
     <script src="/static/admin/sun_tracking.js?v=20261203-sun2"></script>
 </body>
 </html>

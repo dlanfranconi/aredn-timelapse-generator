@@ -1721,6 +1721,13 @@ section.section-collapsed > .section-header {
     margin: 4px 0 8px;
 }
 
+/* A saved password shows as a fixed-length mask, styled like real input. */
+#newCameraPtzPassword.saved-password::placeholder {
+    color: inherit;
+    letter-spacing: 0.1em;
+    opacity: 1;
+}
+
 /* ===== Night mode (generated from the rules above by the night-mode generator; edit
    the light rules above, not these. ===== */
 body.dark-mode {
