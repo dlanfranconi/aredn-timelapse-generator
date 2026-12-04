@@ -842,6 +842,41 @@ def _camera_plan_actions(
     return actions
 
 
+LAUNCH_CAMERA_MARGIN_S = 120
+
+
+def cameras_in_launch_window(
+    config: Dict[str, Any], now: datetime | None = None
+) -> set:
+    """Cameras that a matched launch is using right now (from a couple of
+    minutes before its first step until a couple after its window ends).
+    Other camera automation, like sun tracking, should leave them alone."""
+    workflow = launch_workflow_config(config)
+    if not _bool_config(workflow.get("enabled"), False):
+        return set()
+    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    try:
+        events = _source_events(workflow, config)
+    except Exception as exc:
+        logger.warning("Could not read the launch schedule: %s", exc)
+        return set()
+    busy = set()
+    for event in events:
+        for action in _event_actions(config, event):
+            due = _parse_datetime(action["due_at"])
+            if due is None:
+                continue
+            if abs((due - now).total_seconds()) <= LAUNCH_CAMERA_MARGIN_S or (
+                action["kind"] in SETUP_ACTION_KINDS
+                and due <= now
+                and now
+                <= _parse_datetime(action["expires_at"])
+                + timedelta(seconds=LAUNCH_CAMERA_MARGIN_S)
+            ):
+                busy.add(action["camera"])
+    return busy
+
+
 def due_launch_actions(
     config: Dict[str, Any],
     now: datetime | None = None,
@@ -2619,6 +2654,19 @@ def execute_launch_action(
             camera_name, camera_config, "pause", owner="launch-workflow"
         )
     if kind == "resume_tour":
+        if (
+            isinstance(camera_config.get("ptz"), dict)
+            and isinstance(camera_config["ptz"].get("astro"), dict)
+            and camera_config["ptz"]["astro"].get("enabled")
+        ):
+            # Sun tracking replaces the tour on this camera.
+            return {
+                "ok": True,
+                "key": action["key"],
+                "kind": kind,
+                "camera": camera_name,
+                "skipped": "sun tracking is on for this camera",
+            }
         if dry_run:
             return {
                 "ok": True,

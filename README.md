@@ -454,6 +454,53 @@ ptz:
 
 If snapshots still come out mid-move or out of focus (this is more likely at night, when autofocus and slew both take longer), raise `post_preset_capture_delay_s` for that camera. Raise `move_status_timeout_s` too if the camera has presets with a long pan/tilt/zoom sweep.
 
+### Sun And Moon Tracking
+
+PTZ cameras can follow the sun. Each camera with tracking on:
+
+- holds on the sunrise direction from the start of morning blue hour to the end of morning golden hour,
+- pans slowly with the sun through the day (east, through south, to west),
+- holds on the sunset direction from evening golden hour to the end of blue hour,
+- pans back overnight toward the next sunrise, and can stop on moonrise for a few minutes (5 before to 20 after by default).
+
+Sun and moon positions are calculated inside Fenetre with `astral` from the camera's `lat`/`lon`, so no extra container or internet service is needed. The schedule and calibration method come from [astro-ptz](https://github.com/danmalone326/astro-ptz) by Dan Malone (MIT License).
+
+Set it up in the admin page's **Sun Tracking** panel (superadmin only):
+
+1. **Calibration** tells Fenetre which pan position faces which compass bearing. Steer the camera with the normal PTZ controls until a landmark is centered, pick the landmark (another camera site, or type a bearing or a latitude/longitude), and click **Read camera pan and add**. Add at least two points, ideally 90° or more apart; the table shows how far each point is from the fit.
+2. **Framing** sets tilt and zoom for sunrise, sunset and moonrise. Frame a view and click **Use camera now**.
+3. Optionally limit the bearings the camera will aim at (for a view blocked on one side). Outside the limit the camera waits at the nearer edge.
+4. Use **Aim camera** to test a bearing, then turn on **Track the sun on this camera** and **Save**.
+
+Tracking moves the camera every 5 minutes by default and steps aside:
+
+- while a launch plan is using the camera (from 2 minutes before its first step to 2 minutes after its window),
+- while anyone is steering the camera, and for 30 minutes afterwards by default,
+- while PTZ controls are locked, or the camera is disabled or in maintenance.
+
+It replaces the camera's tour: tracking stops the tour once, and the tour isn't resumed after manual control or launches while tracking is on.
+
+Settings are saved under `cameras.<name>.ptz.astro`:
+
+```yaml
+ptz:
+  astro:
+    enabled: true
+    moonrise: true
+    move_interval_s: 300
+    manual_hold_s: 1800
+    # azimuth_min: 200   # optional: only aim between these bearings
+    # azimuth_max: 330
+    framing:
+      sunrise: {tilt: -0.2, zoom: 0.1}
+      sunset: {tilt: -0.2, zoom: 0.1}
+      moonrise: {tilt: -0.1, zoom: 0.3}
+    calibration:
+      points:
+        - {label: Vandenberg SLC-4E, azimuth: 289.4, pan: 0.61}
+        - {label: Tep site, azimuth: 55.2, pan: -0.69}
+```
+
 ## Image Profiles
 
 Image profiles are optional HTTP/API hooks for camera image tuning. They are not RTSP stream profiles. Use them for day, sunset, night, or launch-specific camera settings such as exposure, brightness, contrast, IR/white light, WDR, or other vendor image controls.

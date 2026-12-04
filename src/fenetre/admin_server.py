@@ -64,7 +64,14 @@ from fenetre.launch_workflow import (
     run_manual_recording_test,
     test_reolink_recording_action,
 )
-from fenetre.ptz import discover_presets, set_lock
+from fenetre import astro_ptz
+from fenetre.ptz import (
+    PTZError,
+    absolute_move,
+    discover_presets,
+    read_position,
+    set_lock,
+)
 from fenetre.rtsp_capture import (
     camera_local_command,
     is_fenetre_generated_rtsp_snapshot_command,
@@ -1938,6 +1945,140 @@ def _start_storage_refresh(config: dict, key: str) -> threading.Thread:
     state["thread"] = thread
     thread.start()
     return thread
+
+
+def _site_tz(config: dict):
+    from zoneinfo import ZoneInfo
+
+    try:
+        return ZoneInfo((config.get("global") or {}).get("timezone") or "UTC")
+    except Exception:
+        return timezone.utc
+
+
+def _ptz_cameras(config: dict) -> dict:
+    return {
+        name: camera
+        for name, camera in (config.get("cameras") or {}).items()
+        if isinstance(camera, dict)
+        and isinstance(camera.get("ptz"), dict)
+        and camera["ptz"].get("enabled")
+        and (camera["ptz"].get("host") or camera["ptz"].get("ip"))
+    }
+
+
+def _superadmin_required():
+    if not _current_user_is_superadmin():
+        return jsonify({"error": "Only superadmins can change sun tracking."}), 403
+    return None
+
+
+@app.route("/api/astro_ptz", methods=["GET"])
+def astro_ptz_overview():
+    denied = _superadmin_required()
+    if denied:
+        return denied
+    _, config = _load_effective_config_with_raw()
+    tz = _site_tz(config)
+    cameras = {}
+    for name, camera in _ptz_cameras(config).items():
+        try:
+            info = astro_ptz.describe_camera(camera, tz)
+        except Exception as exc:
+            info = {"error": f"Could not work out the sun schedule: {exc}"}
+        info["status"] = astro_ptz.tracker.status(name)
+        info["presets"] = [
+            preset.get("name") or preset.get("id")
+            for preset in (camera["ptz"].get("presets") or [])
+            if isinstance(preset, dict)
+        ]
+        cameras[name] = info
+    landmarks = [
+        {"name": name, "lat": camera.get("lat"), "lon": camera.get("lon")}
+        for name, camera in (config.get("cameras") or {}).items()
+        if isinstance(camera, dict)
+        and camera.get("lat") is not None
+        and camera.get("lon") is not None
+    ]
+    return jsonify({"cameras": cameras, "landmarks": landmarks}), 200
+
+
+@app.route("/api/astro_ptz/<camera_name>", methods=["PUT"])
+def astro_ptz_save(camera_name):
+    denied = _superadmin_required()
+    if denied:
+        return denied
+    try:
+        settings = astro_ptz.clean_settings(request.get_json(force=True) or {})
+    except (astro_ptz.AstroConfigError, BadRequest) as exc:
+        return jsonify({"error": str(exc)}), 400
+    config_file_path = _config_file_path()
+    raw_config, config = _load_effective_config_with_raw()
+    camera = (config.get("cameras") or {}).get(camera_name)
+    if camera_name not in _ptz_cameras(config):
+        return jsonify({"error": "Not a PTZ camera."}), 404
+    camera["ptz"]["astro"] = settings
+    backup_path = _write_yaml_for_bind_mount(
+        config_file_path, _merge_effective_config(raw_config, config)
+    )
+    runtime_reload = _reload_after_config_write()
+    astro_ptz.tracker.forget_move(camera_name)
+    return (
+        jsonify(
+            {
+                "message": "Sun tracking settings saved.",
+                "settings": settings,
+                "runtime_reload": runtime_reload,
+                **_config_write_metadata(config_file_path, backup_path),
+            }
+        ),
+        200,
+    )
+
+
+@app.route("/api/astro_ptz/<camera_name>/position", methods=["GET"])
+def astro_ptz_position(camera_name):
+    denied = _superadmin_required()
+    if denied:
+        return denied
+    _, config = _load_effective_config_with_raw()
+    camera = _ptz_cameras(config).get(camera_name)
+    if camera is None:
+        return jsonify({"error": "Not a PTZ camera."}), 404
+    try:
+        return jsonify(read_position(camera_name, camera)), 200
+    except PTZError as exc:
+        return jsonify({"error": str(exc)}), 502
+
+
+@app.route("/api/astro_ptz/<camera_name>/aim", methods=["POST"])
+def astro_ptz_aim(camera_name):
+    """Test move: point at a bearing with the given (unsaved) settings."""
+    denied = _superadmin_required()
+    if denied:
+        return denied
+    payload = request.get_json(force=True) or {}
+    _, config = _load_effective_config_with_raw()
+    camera = _ptz_cameras(config).get(camera_name)
+    if camera is None:
+        return jsonify({"error": "Not a PTZ camera."}), 404
+    try:
+        settings = astro_ptz.clean_settings(
+            {**(payload.get("settings") or {}), "enabled": False}
+        )
+        model = astro_ptz.camera_model(settings)
+        bearing = float(payload.get("azimuth"))
+        pan = astro_ptz.pan_for_azimuth(model, bearing)
+        tilt = float(payload.get("tilt"))
+        zoom = float(payload.get("zoom"))
+        result = absolute_move(
+            camera_name, camera, pan, tilt, zoom, owner="admin-sun-tracking-test"
+        )
+    except (astro_ptz.AstroConfigError, TypeError, ValueError) as exc:
+        return jsonify({"error": str(exc)}), 400
+    except PTZError as exc:
+        return jsonify({"error": str(exc)}), 502
+    return jsonify({**result, "azimuth": bearing}), 200
 
 
 @app.route("/api/storage/summary", methods=["GET"])

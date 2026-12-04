@@ -1604,6 +1604,123 @@ section.section-collapsed > .section-header {
     margin-bottom: 0;
 }
 
+.sun-tracking h3 {
+    font-size: 1rem;
+    margin: 18px 0 4px;
+}
+
+.sun-status {
+    color: #555;
+    font-size: 0.9em;
+    margin-left: 10px;
+}
+
+.sun-body {
+    margin-top: 12px;
+}
+
+.sun-today {
+    background-color: #fff;
+    border: 1px solid #ddd;
+    border-radius: 4px;
+    display: grid;
+    gap: 4px;
+    margin-bottom: 12px;
+    padding: 10px 12px;
+}
+
+.sun-today small,
+.sun-fit {
+    color: #666;
+}
+
+.sun-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 18px;
+    margin: 8px 0;
+}
+
+.sun-row label {
+    align-items: center;
+    display: inline-flex;
+    font-weight: normal;
+    gap: 6px;
+    margin: 0;
+}
+
+.sun-tracking .sun-row input[type="checkbox"] {
+    margin: 0;
+    min-width: 0;
+    width: auto;
+}
+
+.sun-table-wrap {
+    max-width: 100%;
+    overflow-x: auto;
+}
+
+@media (max-width: 600px) {
+    .sun-table th,
+    .sun-table td {
+        padding: 4px 3px;
+    }
+
+    .sun-table button {
+        padding: 4px 6px;
+    }
+}
+
+.sun-grid {
+    align-items: end;
+    display: grid;
+    gap: 10px 16px;
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    margin: 8px 0;
+}
+
+.sun-grid label {
+    display: grid;
+    font-weight: normal;
+    gap: 4px;
+    margin: 0;
+}
+
+.sun-tracking .sun-grid input,
+.sun-tracking .sun-grid select,
+.sun-tracking .sun-table input {
+    min-width: 0;
+    width: 100%;
+    box-sizing: border-box;
+}
+
+.sun-table {
+    border-collapse: collapse;
+    margin: 6px 0;
+    width: 100%;
+}
+
+.sun-table th,
+.sun-table td {
+    border-bottom: 1px solid #eee;
+    padding: 4px 6px;
+    text-align: left;
+}
+
+.sun-table td input {
+    max-width: 110px;
+}
+
+.sun-warn,
+.sun-error {
+    color: #b02a37;
+}
+
+.sun-fit {
+    font-size: 0.9em;
+    margin: 4px 0 8px;
+}
+
 /* ===== Night mode (generated from the rules above by the night-mode generator; edit
    the light rules above, not these. ===== */
 body.dark-mode {
@@ -2023,6 +2140,30 @@ body.dark-mode .system-processes summary {
 
 body.dark-mode .storage-as-of {
     color: #b0b0b0;
+}
+
+body.dark-mode .sun-status {
+    color: #c8c8c8;
+}
+
+body.dark-mode .sun-today {
+    background-color: #1e1e1e;
+    border: 1px solid #3a3a3a;
+}
+
+body.dark-mode .sun-today small,
+body.dark-mode .sun-fit {
+    color: #b0b0b0;
+}
+
+body.dark-mode .sun-table th,
+body.dark-mode .sun-table td {
+    border-bottom: 1px solid #333;
+}
+
+body.dark-mode .sun-warn,
+body.dark-mode .sun-error {
+    color: #ff8a95;
 }
 
 body.dark-mode {
