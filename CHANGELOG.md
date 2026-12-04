@@ -2,6 +2,17 @@
 
 All notable changes to aredn-timelapse-server are documented in this file.
 
+## [2.3.0] - 2026-12-03
+
+### Added
+- Sun and moon tracking for PTZ cameras: hold on sunrise and sunset, follow
+  the sun through the day, pan back overnight, and optionally stop for
+  moonrise. Runs inside Fenetre using `astral`; set up per camera in the new
+  admin **Sun Tracking** panel (calibration points, framing, bearing limits,
+  test aim). Schedule and calibration ported from astro-ptz by Dan Malone
+  (MIT). Tracking pauses during launches, after manual control and while
+  PTZ is locked, and replaces the camera's tour.
+
 ## [2.2.6] - 2026-12-01
 
 ### Fixed

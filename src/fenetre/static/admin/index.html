@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Fenetre Configuration</title>
-    <link rel="stylesheet" href="/static/admin/style.css?v=20261201-carto">
+    <link rel="stylesheet" href="/static/admin/style.css?v=20261203-sun2">
 </head>
 <body>
     <script src="/static/admin/theme.js?v=20261130-night"></script>
@@ -184,6 +184,21 @@
             <div id="launchTestRecordResult" class="launch-test-recording-result"></div>
             <div id="launchTestRecordingsList" class="launch-test-recordings-list"></div>
             </div>
+        </section>
+
+        <section class="quick-settings sun-tracking" data-collapsible="sun-tracking">
+            <div class="section-header">
+                <h2>Sun Tracking</h2>
+                <div class="section-actions">
+                    <button id="sunRefreshBtn" type="button">Refresh</button>
+                    <button id="sunSaveBtn" type="button" disabled>Save</button>
+                </div>
+            </div>
+            <p class="field-help">PTZ cameras can hold on sunrise and sunset, follow the sun across the sky in between, pan back overnight, and stop for moonrise. Tracking pauses during launches and for a while after anyone steers the camera, and it replaces the camera's tour.</p>
+            <label for="sunCameraSelect">Camera</label>
+            <select id="sunCameraSelect"></select>
+            <span id="sunStatus" class="sun-status"></span>
+            <div id="sunBody" class="sun-body">Loading...</div>
         </section>
 
         <div id="addCameraModal" class="modal" hidden>
@@ -520,5 +535,6 @@
     </div>
 
     <script src="/static/admin/app.js?v=20261201-save-fix"></script>
+    <script src="/static/admin/sun_tracking.js?v=20261203-sun2"></script>
 </body>
 </html>

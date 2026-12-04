@@ -21,7 +21,8 @@ import time
 import sys
 from http.cookies import CookieError, SimpleCookie
 from collections import deque
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from functools import partial
 from logging.handlers import RotatingFileHandler
 from threading import Thread
@@ -91,6 +92,7 @@ from fenetre.config import DEFAULT_MAX_CONCURRENT_IMAGE_JOBS, config_load
 from fenetre.daylight import observe_daylight_frame, run_end_of_day
 from fenetre.launch_workflow import (
     camera_name_for_recording_path,
+    cameras_in_launch_window,
     list_past_launch_recordings,
     preview_launch_workflow,
     run_due_launch_actions,
@@ -110,7 +112,11 @@ from fenetre.ptz import (
     ptz_status,
     set_tour_state,
     stop_move,
+    absolute_move,
+    lock_status,
+    seconds_since_manual_control,
 )
+from fenetre import astro_ptz
 from fenetre.timelapse import (
     add_to_timelapse_queue,
     create_incremental_hls_timelapse,
@@ -138,6 +144,7 @@ TIMELAPSE_VIDEO_EXTENSIONS = {"mp4", "webm", "m3u8"}
 DATE_DIR_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _sunrise_sunset_window_cache = {}
 LAUNCH_WORKFLOW_TICK_S = 15
+ASTRO_PTZ_TICK_S = 30
 
 _GOPRO_BLE_AVAILABLE = True
 try:
@@ -2378,6 +2385,11 @@ window.location.replace({json.dumps(next_url)});
         if not (isinstance(tour_config, dict) and tour_config.get("enabled")):
             self._cancel_ptz_tour_resume(camera_name)
             return None
+        if astro_ptz.astro_enabled(cameras_config.get(camera_name) or {}):
+            # Sun tracking takes over again after manual control instead of
+            # the tour.
+            self._cancel_ptz_tour_resume(camera_name)
+            return None
         auto_resume_value = tour_config.get("auto_resume_s")
         if auto_resume_value is None or auto_resume_value == "":
             auto_resume_value = 1800
@@ -3221,6 +3233,9 @@ def main(argv):
     )
     launch_workflow_thread_global.start()
     logger.info(f"Starting thread {launch_workflow_thread_global.name}")
+    astro_ptz_thread = Thread(target=astro_ptz_loop, daemon=True, name="astro_ptz_loop")
+    astro_ptz_thread.start()
+    logger.info(f"Starting thread {astro_ptz_thread.name}")
 
     # Scanning every day folder can take minutes on a large archive on a
     # spinning disk, so do it in the background. The archive and timelapse
@@ -3737,6 +3752,49 @@ def launch_workflow_loop():
         # fire on time; the schedule itself is downloaded at most every
         # refresh_interval_s (see launch_workflow._fetch_schedule_url).
         interruptible_sleep(LAUNCH_WORKFLOW_TICK_S, exit_event)
+
+
+def _site_timezone():
+    name = (global_config or {}).get("timezone") or "UTC"
+    try:
+        return ZoneInfo(name)
+    except Exception:
+        return timezone.utc
+
+
+def _astro_stop_tour(camera_name: str, camera_config: Dict[str, Any]):
+    return set_tour_state(
+        camera_name, camera_config, "stop", owner=astro_ptz.ASTRO_OWNER, duration_s=1
+    )
+
+
+def astro_ptz_loop():
+    """Point cameras with ptz.astro.enabled at the sun and moon."""
+    while not exit_event.is_set():
+        cameras = cameras_config or {}
+        if any(
+            astro_ptz.astro_enabled(cfg)
+            for cfg in cameras.values()
+            if isinstance(cfg, dict)
+        ):
+            try:
+                busy = cameras_in_launch_window(
+                    {"global": global_config or {}, "cameras": cameras}
+                )
+                astro_ptz.tracker.tick(
+                    cameras,
+                    _site_timezone(),
+                    mover=lambda name, cfg, pan, tilt, zoom: absolute_move(
+                        name, cfg, pan, tilt, zoom, owner=astro_ptz.ASTRO_OWNER
+                    ),
+                    busy_cameras=busy,
+                    seconds_since_manual=seconds_since_manual_control,
+                    is_locked=lambda name: bool(lock_status(name).get("locked")),
+                    stop_tour=_astro_stop_tour,
+                )
+            except Exception as exc:
+                logger.warning("Sun tracking run failed: %s", exc, exc_info=True)
+        interruptible_sleep(ASTRO_PTZ_TICK_S, exit_event)
 
 
 def frequent_timelapse_scheduler_loop():

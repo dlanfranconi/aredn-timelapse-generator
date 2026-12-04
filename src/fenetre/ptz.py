@@ -159,6 +159,16 @@ def lock_status(camera_name: str) -> Dict[str, Any]:
     return _locks.get(camera_name, {"locked": False, "reason": ""})
 
 
+# When someone (a viewer, an admin, the launch workflow) last took control of
+# each camera. Sun tracking waits a while after this before moving it again.
+_last_manual_control: Dict[str, float] = {}
+
+
+def seconds_since_manual_control(camera_name: str) -> Optional[float]:
+    last = _last_manual_control.get(camera_name)
+    return None if last is None else max(0.0, _now() - last)
+
+
 def acquire_session(
     camera_name: str, owner: str, duration_s: int = 60
 ) -> Dict[str, Any]:
@@ -172,6 +182,8 @@ def acquire_session(
         )
     expires_at = _now() + max(1, int(duration_s or 60))
     _sessions[camera_name] = PTZSession(owner=owner, expires_at=expires_at)
+    if not str(owner or "").startswith("sun-tracking"):
+        _last_manual_control[camera_name] = _now()
     return current_session(camera_name)
 
 
@@ -815,6 +827,77 @@ def goto_preset(
     if _bool_config(tour_config.get("enabled"), False):
         result["tour_status"] = mark_tour_state(camera_name, "paused", owner)
     return result
+
+
+def read_position(camera_name: str, camera_config: Dict[str, Any]) -> Dict[str, Any]:
+    """Current absolute pan/tilt/zoom. Doesn't move the camera."""
+    ptz_config = camera_config.get("ptz") or {}
+    if not ptz_configured(ptz_config):
+        raise PTZError("PTZ is not fully configured for this camera.")
+    with _endpoint_lock(ptz_config):
+        ptz_service, profile_token = _onvif_services_and_profile_token(ptz_config)
+        status = _ptz_status(ptz_config, ptz_service, profile_token)
+    position = getattr(status, "Position", None)
+    pan_tilt = getattr(position, "PanTilt", None)
+    zoom = getattr(position, "Zoom", None)
+
+    def number(value):
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
+
+    return {
+        "camera": camera_name,
+        "pan": number(getattr(pan_tilt, "x", None)),
+        "tilt": number(getattr(pan_tilt, "y", None)),
+        "zoom": number(getattr(zoom, "x", None)),
+    }
+
+
+def absolute_move(
+    camera_name: str,
+    camera_config: Dict[str, Any],
+    pan: float,
+    tilt: float,
+    zoom: Optional[float] = None,
+    owner: str = "sun-tracking",
+) -> Dict[str, Any]:
+    """Move to an absolute ONVIF position (pan/tilt usually -1..1, zoom 0..1).
+
+    Refuses while PTZ is locked or someone else holds a control session.
+    Unlike viewer controls it doesn't take a session itself, so it never
+    blocks a viewer who wants to steer.
+    """
+    ptz_config = camera_config.get("ptz") or {}
+    if not ptz_configured(ptz_config):
+        raise PTZError("PTZ is not fully configured for this camera.")
+    status = lock_status(camera_name)
+    if status.get("locked"):
+        raise PTZLocked(status.get("reason") or "PTZ controls are locked.")
+    session = current_session(camera_name)
+    if session and session["owner"] != owner:
+        raise PTZLocked("Someone is controlling this camera.")
+    values = {"pan": pan, "tilt": tilt}
+    if zoom is not None:
+        values["zoom"] = zoom
+    for name, value in values.items():
+        low = 0.0 if name == "zoom" else -1.0
+        if not low <= float(value) <= 1.0:
+            raise PTZError(f"{name} {value} is outside {low:g}..1")
+    with _endpoint_lock(ptz_config):
+        ptz_service, profile_token = _onvif_services_and_profile_token(ptz_config)
+        request = ptz_service.create_type("AbsoluteMove")
+        request.ProfileToken = profile_token
+        request.Position = {"PanTilt": {"x": float(pan), "y": float(tilt)}}
+        if zoom is not None:
+            request.Position["Zoom"] = {"x": float(zoom)}
+        _call_ptz_operation(
+            ptz_config, "absolute move", lambda: ptz_service.AbsoluteMove(request)
+        )
+    if not str(owner or "").startswith("sun-tracking"):
+        _last_manual_control[camera_name] = _now()
+    return {"ok": True, "camera": camera_name, **values}
 
 
 def discover_presets(

@@ -76,6 +76,72 @@ class ConfigServerTestCase(unittest.TestCase):
         flask_app.config["FENETRE_RELOAD_ON_CONFIG_WRITE"] = False
         set_lock("cam1", False)
 
+    def _write_ptz_camera_config(self):
+        self.test_config_data["global"]["timezone"] = "America/Los_Angeles"
+        self.test_config_data["cameras"]["ptz1"] = {
+            "url": "http://localhost",
+            "lat": 34.73068,
+            "lon": -120.43473,
+            "ptz": {"enabled": True, "host": "192.0.2.10", "presets": []},
+        }
+        with open(self.temp_config_file.name, "w") as f:
+            yaml.safe_dump(self.test_config_data, f)
+
+    def test_sun_tracking_overview_and_save(self):
+        self._write_ptz_camera_config()
+        response = self.app.get("/api/astro_ptz")
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        self.assertEqual(list(data["cameras"]), ["ptz1"])
+        self.assertIn("sunrise_azimuth", data["cameras"]["ptz1"]["today"])
+
+        settings = {
+            "enabled": True,
+            "framing": {
+                "sunrise": {"tilt": 0.1, "zoom": 0},
+                "sunset": {"tilt": 0.1, "zoom": 0},
+            },
+            "calibration": {
+                "points": [
+                    {"label": "a", "azimuth": 90, "pan": -0.5},
+                    {"label": "b", "azimuth": 270, "pan": 0.5},
+                ]
+            },
+        }
+        response = self.app.put(
+            "/api/astro_ptz/ptz1",
+            data=json.dumps(settings),
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 200, response.get_json())
+        with open(self.temp_config_file.name) as f:
+            saved = yaml.safe_load(f)
+        astro = saved["cameras"]["ptz1"]["ptz"]["astro"]
+        self.assertTrue(astro["enabled"])
+        self.assertEqual(len(astro["calibration"]["points"]), 2)
+        self.assertEqual(saved["cameras"]["ptz1"]["ptz"]["host"], "192.0.2.10")
+        self.assertEqual(saved["cameras"]["cam1"], {"url": "http://localhost"})
+
+        target = (
+            self.app.get("/api/astro_ptz").get_json()["cameras"]["ptz1"].get("target")
+        )
+        self.assertIsNotNone(target)
+
+    def test_sun_tracking_rejects_bad_settings_and_non_ptz_cameras(self):
+        self._write_ptz_camera_config()
+        response = self.app.put(
+            "/api/astro_ptz/ptz1",
+            data=json.dumps({"enabled": True}),
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 400)
+        response = self.app.put(
+            "/api/astro_ptz/cam1",
+            data=json.dumps({"enabled": False}),
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 404)
+
     def test_get_config_success(self):
         response = self.app.get("/config")
         self.assertEqual(response.status_code, 200)
@@ -1393,6 +1459,7 @@ class ConfigServerTestCase(unittest.TestCase):
                     "port": 80,
                     "username": "operator",
                     "password": "existing-secret",
+                    "astro": {"enabled": True, "calibration": {"points": []}},
                 },
             }
         }
@@ -1440,6 +1507,9 @@ class ConfigServerTestCase(unittest.TestCase):
         self.assertEqual(camera["custom_key"], "keep-me")
         self.assertEqual(camera["ptz"]["password"], "existing-secret")
         self.assertEqual(camera["ptz"]["port"], 8899)
+        self.assertEqual(
+            camera["ptz"]["astro"], {"enabled": True, "calibration": {"points": []}}
+        )
 
     def test_update_camera_renames_references_and_moves_photo_directory(self):
         work_dir = tempfile.mkdtemp()
