@@ -2,6 +2,15 @@
 
 All notable changes to aredn-timelapse-server are documented in this file.
 
+## [2.3.2] - 2026-12-04
+
+### Fixed
+- Sun Tracking's **Aim camera** test did nothing until that target had a
+  tilt and zoom. It now turns to the bearing and keeps the camera's current
+  tilt and zoom when no framing is set, so you can aim before framing.
+- Turning tracking on without sunrise or sunset framing now says to set the
+  framing first, or untick tracking to save the calibration on its own.
+
 ## [2.3.1] - 2026-12-04
 
 ### Security

@@ -2102,8 +2102,16 @@ def astro_ptz_aim(camera_name):
         model = astro_ptz.camera_model(settings)
         bearing = float(payload.get("azimuth"))
         pan = astro_ptz.pan_for_azimuth(model, bearing)
-        tilt = float(payload.get("tilt"))
-        zoom = float(payload.get("zoom"))
+        # No framing yet: turn to the bearing and keep the current tilt and
+        # zoom, so the test works before framing is set.
+        tilt = payload.get("tilt")
+        zoom = payload.get("zoom")
+        if tilt is None or tilt == "":
+            tilt = read_position(camera_name, camera).get("tilt")
+            if tilt is None:
+                raise PTZError("Couldn't read the camera's current tilt.")
+        tilt = float(tilt)
+        zoom = None if zoom is None or zoom == "" else float(zoom)
         result = absolute_move(
             camera_name, camera, pan, tilt, zoom, owner="admin-sun-tracking-test"
         )
