@@ -813,7 +813,11 @@ def clean_settings(payload: Dict[str, Any]) -> Dict[str, Any]:
     if out["enabled"]:
         camera_model(out)  # raises if fewer than two usable points
         for kind in ("sunrise", "sunset"):
-            framing_for(out, kind)
+            if not isinstance(framing.get(kind), dict):
+                raise AstroConfigError(
+                    f"Set a tilt and zoom for {kind} before turning tracking on"
+                    " (or untick it to save the calibration on its own)"
+                )
     return out
 
 

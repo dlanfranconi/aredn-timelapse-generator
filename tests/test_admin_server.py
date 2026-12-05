@@ -142,6 +142,64 @@ class ConfigServerTestCase(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 404)
 
+    def test_sun_tracking_enable_without_framing_explains_itself(self):
+        self._write_ptz_camera_config()
+        points = {
+            "points": [
+                {"label": "a", "azimuth": 90, "pan": -0.5},
+                {"label": "b", "azimuth": 270, "pan": 0.5},
+            ]
+        }
+        response = self.app.put(
+            "/api/astro_ptz/ptz1",
+            data=json.dumps({"enabled": True, "calibration": points}),
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("before turning tracking on", response.get_json()["error"])
+        # Calibration alone saves while tracking is off.
+        response = self.app.put(
+            "/api/astro_ptz/ptz1",
+            data=json.dumps({"enabled": False, "calibration": points}),
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 200, response.get_json())
+
+    def test_sun_tracking_aim_without_framing_keeps_tilt_and_zoom(self):
+        self._write_ptz_camera_config()
+        settings = {
+            "calibration": {
+                "points": [
+                    {"label": "a", "azimuth": 90, "pan": -0.5},
+                    {"label": "b", "azimuth": 270, "pan": 0.5},
+                ]
+            }
+        }
+        with patch.object(
+            admin_server,
+            "read_position",
+            return_value={"pan": 0.0, "tilt": -0.25, "zoom": 0.4},
+        ), patch.object(
+            admin_server,
+            "absolute_move",
+            side_effect=lambda name, cam, pan, tilt, zoom, owner: {
+                "ok": True,
+                "pan": pan,
+                "tilt": tilt,
+            },
+        ) as move:
+            response = self.app.post(
+                "/api/astro_ptz/ptz1/aim",
+                data=json.dumps(
+                    {"azimuth": 180, "tilt": None, "zoom": None, "settings": settings}
+                ),
+                content_type="application/json",
+            )
+        self.assertEqual(response.status_code, 200, response.get_json())
+        _, _, _, tilt, zoom = move.call_args.args[:5]
+        self.assertEqual(tilt, -0.25)
+        self.assertIsNone(zoom)
+
     def test_camera_url_placeholders_are_filled_from_credentials(self):
         from fenetre.admin_server import _build_camera_config
 

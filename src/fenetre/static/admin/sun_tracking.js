@@ -321,12 +321,9 @@
         document.getElementById('sunAim').addEventListener('click', async event => {
             readDraftFromForm();
             const kind = document.getElementById('sunTestKind').value;
-            const frame = draft.framing[kind] || draft.framing.sunrise || {};
+            const saved = draft.framing[kind] || (kind === 'moonrise' ? draft.framing.sunrise : null) || {};
+            const frame = saved.tilt != null && saved.zoom != null ? saved : { tilt: null, zoom: null };
             const result = document.getElementById('sunTestResult');
-            if (frame.tilt == null || frame.zoom == null) {
-                result.textContent = `Set a tilt and zoom for ${kind} first.`;
-                return;
-            }
             event.target.disabled = true;
             result.textContent = 'Moving...';
             try {
@@ -339,7 +336,7 @@
                         settings: draft,
                     }),
                 });
-                result.textContent = `Sent the camera to ${fmtDeg(moved.azimuth)} (pan ${moved.pan.toFixed(3)}). Check the live view.`;
+                result.textContent = `Sent the camera to ${fmtDeg(moved.azimuth)} (pan ${moved.pan.toFixed(3)})${frame.tilt == null ? `, keeping its current tilt and zoom (no ${kind} framing yet)` : ''}. Check the live view.`;
             } catch (error) {
                 result.textContent = `Couldn't aim: ${error.message}`;
             } finally {
