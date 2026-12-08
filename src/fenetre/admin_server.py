@@ -47,7 +47,7 @@ from fenetre.go2rtc import (
     go2rtc_preload_query_params,
     go2rtc_stream_name,
 )
-from fenetre.http_auth import auth_from_camera_config
+from fenetre.http_auth import auth_from_camera_config, camera_tls_verify
 from fenetre.image_profiles import ImageProfileError, apply_image_profile
 from fenetre.log_sanitizer import sanitize_text_for_logs
 from fenetre.media_storage import describe_media_location, relocate_media_storage
@@ -1375,7 +1375,11 @@ def _fetch_snapshot_bytes(
         "Accept": "image/*,*/*;q=0.8",
         "User-Agent": "Fenetre Admin Snapshot Tester",
     }
-    request_kwargs = {"timeout": timeout_s, "headers": headers}
+    request_kwargs = {
+        "timeout": timeout_s,
+        "headers": headers,
+        "verify": camera_tls_verify(camera_config),
+    }
     request_auth = auth_from_camera_config(camera_config or {})
     if request_auth is not None:
         request_kwargs["auth"] = request_auth

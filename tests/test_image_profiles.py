@@ -70,6 +70,7 @@ class ImageProfilesTestCase(unittest.TestCase):
             "http://camera.local/api/night",
             timeout=5.0,
             headers={},
+            verify=False,
             json={"mode": "night"},
         )
 
