@@ -133,6 +133,13 @@ class TestApplyTargetSizeCap(unittest.TestCase):
         self.assertEqual(args[args.index("-bufsize") + 1], f"{kbps * 2}k")
         self.assertEqual(args[: len(self.BASE)], self.BASE)
 
+    def test_few_frames_stay_within_encoder_limits(self):
+        # 2 frames at 60 fps is 1/30 s; uncapped this asked libx264 for
+        # ~4.4 Gbit/s and ffmpeg exited 222 before encoding anything.
+        args = apply_target_size_cap(self.BASE, 2, 60, 600)
+        self.assertEqual(self._maxrate_kbps(args), 100_000)
+        self.assertEqual(args[args.index("-bufsize") + 1], "200000k")
+
     def test_replaces_existing_maxrate(self):
         base = self.BASE + ["-maxrate", "6M", "-bufsize", "12M"]
         args = apply_target_size_cap(base, 1440, 60, 20)

@@ -64,6 +64,11 @@ def _filter_image_files(image_files, destructive: bool = False):
 # at or just under the target rather than just over it.
 _TARGET_SIZE_HEADROOM = 0.9
 _MIN_TARGET_BITRATE_KBPS = 300
+# A day with only a handful of photos gives a video a fraction of a second
+# long, and target size / duration then exceeds what libx264 accepts for
+# -maxrate (about 2.1 Gbit/s), so ffmpeg refuses to start. No timelapse
+# needs more than this.
+_MAX_TARGET_BITRATE_KBPS = 100_000
 _HARDWARE_ENCODERS = ("h264_v4l2m2m",)
 
 
@@ -85,7 +90,7 @@ def apply_target_size_cap(
         return list(ffmpeg_args)
     duration_s = frame_count / float(framerate or 30)
     kbps = int(target_size_mb * 8 * 1024 * _TARGET_SIZE_HEADROOM / duration_s)
-    kbps = max(kbps, _MIN_TARGET_BITRATE_KBPS)
+    kbps = min(max(kbps, _MIN_TARGET_BITRATE_KBPS), _MAX_TARGET_BITRATE_KBPS)
 
     out = []
     skip_next = False

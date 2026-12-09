@@ -2,6 +2,13 @@
 
 All notable changes to aredn-timelapse-server are documented in this file.
 
+## [2.3.4] - 2026-12-08
+
+### Fixed
+- A daily timelapse with only a few photos (for example the day a camera was
+  renamed) failed with ffmpeg exit 222: the target-size bitrate cap came out
+  above what libx264 accepts. The cap now tops out at 100 Mbit/s.
+
 ## [2.3.3] - 2026-12-08
 
 ### Fixed
