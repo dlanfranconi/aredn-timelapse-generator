@@ -2,6 +2,18 @@
 
 All notable changes to aredn-timelapse-server are documented in this file.
 
+## [2.3.3] - 2026-12-08
+
+### Fixed
+- `https://` camera URLs failed the admin **Test** button and **Save** with a
+  certificate error, because cameras (Reolink included) use self-signed
+  certificates. The admin snapshot test, image-profile (day/night) requests
+  and HTTP tour URLs now skip certificate checks like snapshot capture
+  already did, unless the camera sets `verify_ssl: true`.
+
+### Added
+- A **Reolink API Snap (HTTPS)** snapshot template.
+
 ## [2.3.2] - 2026-12-04
 
 ### Fixed

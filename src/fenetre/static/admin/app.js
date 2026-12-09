@@ -215,7 +215,8 @@ document.addEventListener('DOMContentLoaded', () => {
         },
         reolink: {
             snapshots: [
-                { id: 'reolink-api', label: 'Reolink API Snap', url: 'http://CAMERA_IP:HTTP_PORT/cgi-bin/api.cgi?cmd=Snap&channel=0&rs=fenetre&user=USERNAME&password=PASSWORD', auth: 'basic' }
+                { id: 'reolink-api', label: 'Reolink API Snap', url: 'http://CAMERA_IP:HTTP_PORT/cgi-bin/api.cgi?cmd=Snap&channel=0&rs=fenetre&user=USERNAME&password=PASSWORD', auth: 'basic' },
+                { id: 'reolink-api-https', label: 'Reolink API Snap (HTTPS)', url: 'https://CAMERA_IP/cgi-bin/api.cgi?cmd=Snap&channel=0&rs=fenetre&user=USERNAME&password=PASSWORD', auth: 'basic' }
             ],
             rtsp: [
                 { id: 'reolink-main', label: 'Main stream', url: 'rtsp://USERNAME:PASSWORD@CAMERA_IP:554/h264Preview_01_main' },

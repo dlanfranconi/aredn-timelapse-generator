@@ -6,6 +6,8 @@ from typing import Any, Callable, Dict, List, Optional
 
 import requests
 
+from fenetre.http_auth import camera_tls_verify
+
 
 class PTZError(RuntimeError):
     pass
@@ -764,6 +766,7 @@ def _send_http_tour_operation(
         _render_tour_url_template(str(url), camera_name, ptz_config),
         auth=auth,
         timeout=timeout,
+        verify=camera_tls_verify(tour_config) or camera_tls_verify(ptz_config),
     )
     response.raise_for_status()
 

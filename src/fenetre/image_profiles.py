@@ -5,7 +5,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 
 import requests
 
-from fenetre.http_auth import auth_from_camera_config
+from fenetre.http_auth import auth_from_camera_config, camera_tls_verify
 
 
 class ImageProfileError(RuntimeError):
@@ -242,6 +242,7 @@ def apply_image_profile(
         request_kwargs: Dict[str, Any] = {
             "timeout": timeout,
             "headers": action.get("headers") or {},
+            "verify": camera_tls_verify(camera_config),
         }
         if "json" in action:
             request_kwargs["json"] = action.get("json")
