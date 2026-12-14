@@ -1641,6 +1641,7 @@ class PublicLoginThrottleTests(unittest.TestCase):
         fenetre_module.FLAGS = SimpleNamespace(config="/nonexistent-config.yaml")
         self.handler = FenetreHTTPRequestHandler.__new__(FenetreHTTPRequestHandler)
         self.handler.client_address = ("203.0.113.5", 5555)
+        self.handler.headers = {}
         self.sent = []
         self.handler._send_json = lambda status, payload, extra_headers=None: (
             self.sent.append((status, payload, extra_headers))
@@ -1707,10 +1708,297 @@ class PublicLoginThrottleTests(unittest.TestCase):
 
         other_handler = FenetreHTTPRequestHandler.__new__(FenetreHTTPRequestHandler)
         other_handler.client_address = ("198.51.100.7", 6666)
+        other_handler.headers = {}
         other_handler._send_json = self.handler._send_json
         result = other_handler._create_public_session("someuser", "wrong")
         self.assertIsNone(result[0])
         self.assertEqual(self.sent[-1][0], 401)
+
+    @patch("fenetre.fenetre.authenticate_config_user_record", return_value=None)
+    def test_lockout_uses_visitor_address_only_from_trusted_proxy(self, mock_auth):
+        with patch.object(
+            fenetre_module,
+            "server_config",
+            {"trusted_proxies": ["172.18.0.5"]},
+            create=True,
+        ):
+            tunnel = FenetreHTTPRequestHandler.__new__(FenetreHTTPRequestHandler)
+            tunnel.client_address = ("172.18.0.5", 4000)
+            tunnel.headers = {"CF-Connecting-IP": "198.51.100.1"}
+            self.assertEqual(tunnel._visitor_address(), "198.51.100.1")
+
+            # A mesh browser talking to the port directly can't pick its
+            # own lockout key.
+            mesh = FenetreHTTPRequestHandler.__new__(FenetreHTTPRequestHandler)
+            mesh.client_address = ("10.1.2.3", 4000)
+            mesh.headers = {"CF-Connecting-IP": "198.51.100.1"}
+            self.assertEqual(mesh._visitor_address(), "10.1.2.3")
+
+
+class PublicLoginPageTests(unittest.TestCase):
+    def _login_page(self, next_url, headers=None):
+        handler = FenetreHTTPRequestHandler.__new__(FenetreHTTPRequestHandler)
+        handler.headers = headers or {}
+        handler._basic_auth_credentials = lambda: ("user", "pw")
+        handler._create_public_session = lambda *a, **k: ("tok", {"username": "user"})
+        handler.send_response = lambda *a: None
+        handler.send_header = lambda *a: None
+        handler.end_headers = lambda: None
+        handler.wfile = BytesIO()
+        from urllib.parse import urlencode, urlparse
+
+        handler._handle_public_login_page(
+            urlparse("/login?" + urlencode({"next": next_url}))
+        )
+        return handler.wfile.getvalue().decode("utf-8")
+
+    def test_next_cannot_close_the_script_block(self):
+        html = self._login_page("/</script><script>alert(1)</script>")
+        self.assertNotIn("</script><script>", html)
+        self.assertEqual(html.count("</script>"), 1)
+
+    def test_next_cannot_leave_the_site(self):
+        for target in (
+            "//evil.example",
+            "/\\evil.example",
+            "https://evil.example",
+            "/\tevil",
+        ):
+            html = self._login_page(target)
+            self.assertIn('window.location.replace("/")', html, target)
+
+    def test_cookie_is_secure_only_over_https(self):
+        self.assertNotIn("Secure", self._login_page("/"))
+        self.assertIn("Secure", self._login_page("/", {"X-Forwarded-Proto": "https"}))
+
+
+class Go2rtcProxyTests(unittest.TestCase):
+    def setUp(self):
+        self.cameras = {
+            "Public Cam": {"url": "http://x/p.jpg"},
+            "Private Cam": {"url": "http://x/q.jpg", "visibility": "authenticated"},
+        }
+        patcher = patch(
+            "fenetre.fenetre.load_public_config_snapshot",
+            return_value=(self.cameras, {"go2rtc": {"api_listen": ":1"}}, {}),
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.handler = FenetreHTTPRequestHandler.__new__(FenetreHTTPRequestHandler)
+        self.handler.headers = {}
+        self.handler._public_session_user = lambda: None
+        self.handler._site_is_public = lambda: True
+        self.errors = []
+        self.handler.send_error = lambda code, message=None: self.errors.append(code)
+
+    def _ws(self, query):
+        from urllib.parse import urlparse
+
+        self.handler.path = "/api/ws?" + query
+        with patch("fenetre.fenetre.socket.create_connection") as connect:
+            connect.return_value.recv.return_value = b""  # go2rtc hangs up
+            self.handler._handle_go2rtc_proxy(urlparse(self.handler.path))
+        return connect
+
+    def test_stream_names_map_back_to_cameras(self):
+        self.assertEqual(
+            self.handler._go2rtc_stream_camera_name("fenetre_Public_Cam_full"),
+            "Public Cam",
+        )
+        self.assertIsNone(self.handler._go2rtc_stream_camera_name("fenetre_nope"))
+
+    def test_private_and_unknown_streams_are_refused(self):
+        for query in (
+            "src=fenetre_Private_Cam",
+            "src=fenetre_nope",
+            "src=exec:id",
+            "src=fenetre_Public_Cam&src=fenetre_Private_Cam",
+            "",
+        ):
+            connect = self._ws(query)
+            connect.assert_not_called()
+        self.assertEqual(self.errors, [404] * 5)
+
+    def test_private_stream_allowed_for_signed_in_viewer(self):
+        self.handler._public_session_user = lambda: {"username": "u"}
+        self.handler.connection = None
+        with patch("fenetre.fenetre._relay_sockets"):
+            connect = self._ws("src=fenetre_Private_Cam")
+        connect.assert_called_once()
+
+    def test_relay_forwards_request_without_credentials(self):
+        import socket as socket_module
+        import threading
+
+        client_ours, client_theirs = socket_module.socketpair()
+        upstream_ours, upstream_theirs = socket_module.socketpair()
+        self.handler.connection = client_ours
+        self.handler.headers = {
+            "Host": "10.0.0.5:8888",
+            "Cookie": "fenetreAuthToken=secret",
+            "Upgrade": "websocket",
+        }
+        self.handler.path = "/api/ws?src=fenetre_Public_Cam"
+        from urllib.parse import urlparse
+
+        with patch(
+            "fenetre.fenetre.socket.create_connection", return_value=upstream_ours
+        ):
+            thread = threading.Thread(
+                target=self.handler._handle_go2rtc_proxy,
+                args=(urlparse(self.handler.path),),
+            )
+            thread.start()
+            request = b""
+            while b"\r\n\r\n" not in request:
+                request += upstream_theirs.recv(4096)
+            upstream_theirs.sendall(b"HTTP/1.1 101 Switching Protocols\r\n\r\nhi")
+            self.assertEqual(client_theirs.recv(4096)[-2:], b"hi")
+            client_theirs.sendall(b"frame")
+            self.assertEqual(upstream_theirs.recv(4096), b"frame")
+            upstream_theirs.close()
+            thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertIn(b"Host: 10.0.0.5:8888", request)
+        self.assertNotIn(b"secret", request)
+        client_theirs.close()
+
+
+class Go2rtcProxyHardeningTests(Go2rtcProxyTests):
+    def _run_proxy(self, path, headers, upstream_reply, client_extra=b""):
+        """Run one proxied request; return (bytes go2rtc received, bytes client got)."""
+        import socket as socket_module
+        import threading
+        from urllib.parse import urlparse
+
+        client_ours, client_theirs = socket_module.socketpair()
+        upstream_ours, upstream_theirs = socket_module.socketpair()
+        self.handler.connection = client_ours
+        self.handler.headers = headers
+        self.handler.path = path
+        with patch(
+            "fenetre.fenetre.socket.create_connection", return_value=upstream_ours
+        ):
+            thread = threading.Thread(
+                target=self.handler._handle_go2rtc_proxy,
+                args=(urlparse(path),),
+            )
+            thread.start()
+            request = b""
+            while b"\r\n\r\n" not in request:
+                request += upstream_theirs.recv(4096)
+            upstream_theirs.sendall(upstream_reply)
+            if client_extra:
+                client_theirs.sendall(client_extra)
+            thread.join(5)
+            upstream_theirs.settimeout(0.5)
+            try:
+                request += upstream_theirs.recv(4096)
+            except (socket_module.timeout, OSError):
+                pass
+        self.assertFalse(thread.is_alive())
+        client_theirs.settimeout(1)
+        received = b""
+        try:
+            while True:
+                chunk = client_theirs.recv(4096)
+                if not chunk:
+                    break
+                received += chunk
+        except (socket_module.timeout, OSError):
+            pass
+        for sock in (client_theirs, upstream_theirs):
+            sock.close()
+        return request, received
+
+    def test_player_page_cannot_be_used_to_reach_other_go2rtc_api(self):
+        request, received = self._run_proxy(
+            "/stream.html",
+            {"Host": "h", "Upgrade": "websocket", "Connection": "keep-alive"},
+            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+            client_extra=b"GET /api/streams HTTP/1.1\r\nHost: h\r\n\r\n",
+        )
+        self.assertIn(b"Connection: close", request)
+        self.assertNotIn(b"Connection: Upgrade", request)
+        self.assertNotIn(b"/api/streams", request)
+        self.assertTrue(received.endswith(b"ok"))
+
+    def test_websocket_refused_by_go2rtc_is_not_kept_open(self):
+        request, received = self._run_proxy(
+            "/api/ws?src=fenetre_Public_Cam",
+            {"Host": "h", "Upgrade": "websocket"},
+            b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n",
+            client_extra=b"GET /api/streams HTTP/1.1\r\nHost: h\r\n\r\n",
+        )
+        self.assertNotIn(b"/api/streams", request)
+        self.assertIn(b"400 Bad Request", received)
+
+    def test_hls_files_pass_but_other_api_paths_do_not(self):
+        import fenetre.fenetre as module
+
+        self.assertTrue(module._is_go2rtc_proxy_path("/api/hls/playlist.m3u8"))
+        self.assertTrue(module._is_go2rtc_proxy_path("/api/hls/segment.ts"))
+        for path in ("/api/streams", "/api/config", "/api/hls", "/api/hlsx/a"):
+            self.assertFalse(module._is_go2rtc_proxy_path(path), path)
+
+    def test_relay_stops_when_viewer_loses_access(self):
+        import socket as socket_module
+
+        client_ours, client_theirs = socket_module.socketpair()
+        upstream_ours, upstream_theirs = socket_module.socketpair()
+        checks = []
+
+        def still_allowed():
+            checks.append(1)
+            return False
+
+        with patch("fenetre.fenetre._RELAY_RECHECK_S", 0.05):
+            fenetre_module._relay_sockets(client_ours, upstream_ours, still_allowed)
+        self.assertTrue(checks)
+        for sock in (client_ours, client_theirs, upstream_ours, upstream_theirs):
+            sock.close()
+
+
+class DirSizeCacheTests(unittest.TestCase):
+    def test_file_growing_in_an_old_directory_is_counted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            day = os.path.join(tmp, "old-day")
+            os.makedirs(day)
+            path = os.path.join(day, "recording.mp4")
+            with open(path, "wb") as f:
+                f.write(b"x" * 100)
+            old = 1_000_000_000
+            os.utime(day, (old, old))
+            self.assertEqual(fenetre_module.get_dir_size(day), 100)
+            with open(path, "ab") as f:
+                f.write(b"x" * 100)
+            os.utime(day, (old, old))  # appending never touches the directory
+            self.assertEqual(fenetre_module.get_dir_size(day), 200)
+
+    def test_sizes_follow_dir_links_skip_file_links_and_refresh_on_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            day = os.path.join(tmp, "media", "cam", "2026-12-01")
+            os.makedirs(day)
+            with open(os.path.join(day, "a.jpg"), "wb") as f:
+                f.write(b"x" * 100)
+            work = os.path.join(tmp, "work")
+            os.makedirs(work)
+            os.symlink(os.path.join(tmp, "media"), os.path.join(work, "photos"))
+            os.symlink(os.path.join(day, "a.jpg"), os.path.join(work, "link.jpg"))
+            old = 1_000_000_000
+            for path in (day, os.path.join(tmp, "media", "cam")):
+                os.utime(path, (old, old))
+            self.assertEqual(fenetre_module.get_dir_size(work), 100)
+            with patch("fenetre.fenetre.os.scandir", side_effect=AssertionError):
+                # Unchanged old directories come from the cache.
+                with self.assertRaises(AssertionError):
+                    fenetre_module.get_dir_size(work)  # work/ itself is new
+            with open(os.path.join(day, "b.jpg"), "wb") as f:
+                f.write(b"y" * 50)
+            self.assertEqual(fenetre_module.get_dir_size(work), 150)
+            os.remove(os.path.join(day, "a.jpg"))
+            os.utime(day, (old + 5, old + 5))
+            self.assertEqual(fenetre_module.get_dir_size(work), 50)
 
 
 if __name__ == "__main__":

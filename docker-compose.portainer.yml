@@ -9,10 +9,8 @@ services:
       - "8888:8888"
       # Fenetre admin/configuration dashboard
       - "8889:8889"
-      # go2rtc web/API for PTZ live alignment
-      - "1984:1984"
-      # go2rtc RTSP restreaming
-      - "8554:8554"
+      # go2rtc's API (1984) and RTSP (8554) stay unpublished: live view goes through 8888.
+      # To debug go2rtc from this host only: - "127.0.0.1:1984:1984"
       # go2rtc WebRTC
       - "8555:8555"
       - "8555:8555/udp"

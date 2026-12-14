@@ -69,13 +69,10 @@
         return url.href;
     }
 
-    function sameHostGo2rtcBaseUrl(go2rtc) {
-        const port = Number(go2rtc && go2rtc.same_host_port ? go2rtc.same_host_port : 1984);
-        if (!Number.isFinite(port) || port <= 0) {
-            return '';
-        }
-        const protocol = window.location.protocol === 'https:' ? 'https:' : 'http:';
-        return `${protocol}//${window.location.hostname}:${port}`;
+    function sameHostGo2rtcBaseUrl() {
+        // The page's own server passes go2rtc's player and websocket through,
+        // so go2rtc's API port never has to be reachable from browsers.
+        return window.location.origin;
     }
 
     function sameHostGo2rtcPlayerUrl(go2rtc, streamName) {

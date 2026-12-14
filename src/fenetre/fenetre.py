@@ -15,6 +15,8 @@ import shutil
 import signal
 import stat
 import secrets
+import selectors
+import socket
 import subprocess
 import threading
 import time
@@ -84,6 +86,11 @@ from fenetre.auth import (
     ensure_default_admin_user,
 )
 from fenetre.log_sanitizer import sanitize_bytes_for_logs
+from fenetre.go2rtc import (
+    go2rtc_browser_port,
+    go2rtc_full_stream_name,
+    go2rtc_stream_name,
+)
 from fenetre.camera_utils import (
     get_day_night_from_exif,
     format_shutter_speed,
@@ -242,6 +249,125 @@ def clear_public_failed_login(username: str, addr: str) -> None:
 def reset_public_login_throttle_state() -> None:
     with public_failed_login_lock:
         public_failed_login_attempts.clear()
+
+
+def _script_json(value) -> str:
+    """json.dumps that is safe inside an inline <script> block."""
+    return (
+        json.dumps(value)
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+    )
+
+
+_trusted_proxy_cache: Dict[str, Tuple[float, frozenset]] = {}
+
+
+def _trusted_proxy_addresses(entry: str) -> frozenset:
+    """Resolve one trusted_proxies entry (an IP or a container hostname)."""
+    now = time.time()
+    cached = _trusted_proxy_cache.get(entry)
+    if cached and cached[0] > now:
+        return cached[1]
+    try:
+        addresses = frozenset(info[4][0] for info in socket.getaddrinfo(entry, None))
+    except OSError:
+        addresses = frozenset()
+    _trusted_proxy_cache[entry] = (now + 300, addresses)
+    return addresses
+
+
+def _is_trusted_proxy(addr: str, cfg: Dict) -> bool:
+    for entry in cfg.get("trusted_proxies") or []:
+        entry = str(entry or "").strip()
+        if entry and (addr == entry or addr in _trusted_proxy_addresses(entry)):
+            return True
+    return False
+
+
+# go2rtc paths the public server passes through to the local go2rtc API.
+_GO2RTC_PROXY_PATHS = frozenset(
+    {"/stream.html", "/video-stream.js", "/video-rtc.js", "/api/ws"}
+)
+# HLS playlists and segments: go2rtc only serves these for a session id it
+# hands out over an /api/ws connection, which already passed the camera check.
+_GO2RTC_HLS_PREFIX = "/api/hls/"
+# How often an open live view re-checks that its viewer may still see the camera.
+_RELAY_RECHECK_S = 30
+_MAX_PROXY_RESPONSE_HEAD = 64 * 1024
+
+
+def _is_go2rtc_proxy_path(path: str) -> bool:
+    return path in _GO2RTC_PROXY_PATHS or (
+        path.startswith(_GO2RTC_HLS_PREFIX) and len(path) > len(_GO2RTC_HLS_PREFIX)
+    )
+
+
+def _read_response_head(upstream: socket.socket) -> Tuple[bytes, bytes]:
+    """Read an HTTP response's status line and headers; return (head, rest)."""
+    data = b""
+    while b"\r\n\r\n" not in data:
+        chunk = upstream.recv(65536)
+        if not chunk or len(data) > _MAX_PROXY_RESPONSE_HEAD:
+            return data, b""
+        data += chunk
+    head, rest = data.split(b"\r\n\r\n", 1)
+    return head + b"\r\n\r\n", rest
+
+
+def _pipe_response(upstream: socket.socket, client: socket.socket, head, rest):
+    """Send one response to the client, then stop: the client never gets to
+    write to go2rtc, so it can't follow up with a request of its own."""
+    client.sendall(head)
+    length = None
+    for line in head.split(b"\r\n")[1:]:
+        name, _, value = line.partition(b":")
+        if name.strip().lower() == b"content-length" and value.strip().isdigit():
+            length = int(value.strip())
+    remaining = None if length is None else length
+    data = rest
+    while True:
+        if remaining is not None:
+            data = data[:remaining]
+            remaining -= len(data)
+        if data:
+            client.sendall(data)
+        if remaining == 0:
+            return
+        data = upstream.recv(65536)
+        if not data:
+            return
+
+
+def _relay_sockets(
+    client: socket.socket,
+    upstream: socket.socket,
+    still_allowed: Optional[Callable[[], bool]] = None,
+) -> None:
+    """Copy bytes both ways until either side closes, or until still_allowed
+    (checked every _RELAY_RECHECK_S) says the viewer lost access."""
+    selector = selectors.DefaultSelector()
+    try:
+        client.settimeout(None)
+        selector.register(client, selectors.EVENT_READ, upstream)
+        selector.register(upstream, selectors.EVENT_READ, client)
+        next_check = time.monotonic() + _RELAY_RECHECK_S
+        while not exit_event.is_set():
+            for key, _ in selector.select(timeout=_RELAY_RECHECK_S):
+                try:
+                    data = key.fileobj.recv(65536)
+                    if not data:
+                        return
+                    key.data.sendall(data)
+                except OSError:
+                    return
+            if still_allowed and time.monotonic() >= next_check:
+                if not still_allowed():
+                    return
+                next_check = time.monotonic() + _RELAY_RECHECK_S
+    finally:
+        selector.close()
 
 
 public_config_cache = {}
@@ -1830,6 +1956,84 @@ class FenetreHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
             return False
         return True
 
+    def _go2rtc_stream_camera_name(self, stream_name: str) -> Optional[str]:
+        current_cameras_config, current_global_config, _ = load_public_config_snapshot()
+        for camera_name in current_cameras_config or {}:
+            name = str(camera_name)
+            if stream_name in {
+                go2rtc_stream_name(name, current_global_config),
+                go2rtc_full_stream_name(name, current_global_config),
+            }:
+                return name
+        return None
+
+    def _handle_go2rtc_proxy(self, parsed_url):
+        """Serve go2rtc's player page and its websocket on this port.
+
+        go2rtc's own API port gives out every stream's source URL (camera
+        passwords included) and lets anyone add streams, so it is not
+        published to the network. Browsers on the mesh reach live view
+        through here instead: only the player files, /api/ws and go2rtc's
+        HLS files pass, and /api/ws only for a stream of a camera this
+        visitor may see. Anything but an accepted websocket gets exactly one
+        response and the connection closes, so a client can't follow up with
+        a request of its own to the rest of go2rtc's API.
+        """
+        is_websocket = parsed_url.path == "/api/ws"
+        camera_name = None
+        if is_websocket:
+            sources = parse_qs(parsed_url.query).get("src") or []
+            camera_name = (
+                self._go2rtc_stream_camera_name(sources[0])
+                if len(sources) == 1
+                else None
+            )
+            if not camera_name or not self._camera_visible_to_public_user(
+                camera_name, self._public_session_user()
+            ):
+                self.send_error(404, "Stream not found")
+                return
+        _, current_global_config, _ = load_public_config_snapshot()
+        port = go2rtc_browser_port(current_global_config)
+        try:
+            upstream = socket.create_connection(("127.0.0.1", port), timeout=10)
+        except OSError:
+            self.send_error(502, "Live view is not available")
+            return
+        self.close_connection = True
+        try:
+            lines = [f"GET {self.path} HTTP/1.1"]
+            for key, value in self.headers.items():
+                if key.lower() in {"cookie", "authorization", "connection", "upgrade"}:
+                    continue
+                lines.append(f"{key}: {value}")
+            if is_websocket:
+                lines += ["Upgrade: websocket", "Connection: Upgrade"]
+            else:
+                lines.append("Connection: close")
+            upstream.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1"))
+            upstream.settimeout(30)
+            head, rest = _read_response_head(upstream)
+            if not head.endswith(b"\r\n\r\n"):
+                return
+            if not (is_websocket and head.split(b" ", 2)[1:2] == [b"101"]):
+                _pipe_response(upstream, self.connection, head, rest)
+                return
+            self.connection.sendall(head + rest)
+            upstream.settimeout(None)
+            _relay_sockets(
+                self.connection,
+                upstream,
+                lambda: self._camera_visible_to_public_user(
+                    camera_name, self._public_session_user()
+                ),
+            )
+        except OSError:
+            return
+        finally:
+            with contextlib.suppress(OSError):
+                upstream.close()
+
     def _path_camera_name(self, canonical_path: str) -> Optional[str]:
         # canonical_path must already be decoded+normalized via
         # canonical_request_path(); do not pass a raw, still-encoded path in.
@@ -2069,7 +2273,7 @@ class FenetreHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
             if send_errors:
                 self._send_json(400, {"error": "username and password are required"})
             return None, None
-        addr = self.client_address[0] if self.client_address else "unknown"
+        addr = self._visitor_address()
         if is_public_login_throttled(username, addr):
             if send_errors:
                 self._send_json(
@@ -2100,6 +2304,25 @@ class FenetreHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
             "expires_at": time.time() + 12 * 60 * 60,
         }
         return token, public_user
+
+    def _request_is_https(self) -> bool:
+        proto = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0]
+        return proto.strip().lower() == "https"
+
+    def _visitor_address(self) -> str:
+        """The browser's address, looking through a trusted proxy.
+
+        Behind Cloudflare every request arrives from cloudflared, so keying
+        the login lockout on that address would lock a user out for
+        everyone. CF-Connecting-IP is only believed when the request comes
+        from an address listed in http_server.trusted_proxies, since mesh
+        browsers reach this port directly and could set the header.
+        """
+        addr = self.client_address[0] if self.client_address else "unknown"
+        forwarded = (self.headers.get("CF-Connecting-IP") or "").strip()
+        if forwarded and _is_trusted_proxy(addr, server_config):
+            return forwarded
+        return addr
 
     def _send_basic_auth_challenge(self):
         self.send_response(401)
@@ -2152,16 +2375,23 @@ class FenetreHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
 
         next_values = parse_qs(parsed_url.query).get("next") or ["/"]
         next_url = next_values[0] or "/"
-        if not next_url.startswith("/") or next_url.startswith("//"):
+        if (
+            not next_url.startswith("/")
+            or next_url.startswith(("//", "/\\"))
+            or any(ord(char) < 32 for char in next_url)
+        ):
             next_url = "/"
+        cookie_flags = "; Path=/; SameSite=Lax" + (
+            "; Secure" if self._request_is_https() else ""
+        )
         html = f"""<!DOCTYPE html>
 <html>
 <head><title>Fenetre Login</title></head>
 <body>
 <script>
-localStorage.setItem('fenetreAuthToken', {json.dumps(token)});
-document.cookie = 'fenetreAuthToken=' + encodeURIComponent({json.dumps(token)}) + '; Path=/; SameSite=Lax';
-window.location.replace({json.dumps(next_url)});
+localStorage.setItem('fenetreAuthToken', {_script_json(token)});
+document.cookie = 'fenetreAuthToken=' + encodeURIComponent({_script_json(token)}) + {_script_json(cookie_flags)};
+window.location.replace({_script_json(next_url)});
 </script>
 </body>
 </html>
@@ -2787,6 +3017,9 @@ window.location.replace({json.dumps(next_url)});
 
     def do_GET(self):
         parsed_url = urlparse(self.path)
+        if _is_go2rtc_proxy_path(parsed_url.path):
+            self._handle_go2rtc_proxy(parsed_url)
+            return
         if parsed_url.path == "/api/cameras":
             self._handle_cameras_api()
             return
@@ -4123,16 +4356,72 @@ def daylight_loop():
         time.sleep(1)
 
 
+# path -> (directory mtime_ns, bytes of the files directly in it, subdirectories)
+_dir_size_cache: Dict[str, Tuple[int, int, Tuple[str, ...]]] = {}
+# Directories with anything changed more recently than this are always
+# re-read, so files still growing in place (a recording, an encode) are
+# counted at their current size.
+_DIR_SIZE_CACHE_MIN_AGE_S = 3600
+
+
 def get_dir_size(path="."):
+    """Total bytes of the regular files under path.
+
+    Directory symlinks are followed, so a relocated media_dir (photos/launches
+    symlinked out of work_dir, see media_storage.py) still counts towards
+    work_dir's size; file symlinks are skipped. Each directory's own file
+    total is remembered until that directory changes, so a storage check
+    over months of photos stats one directory per day instead of every
+    photo in it.
+    """
     total_size = 0
-    # followlinks=True so a relocated media_dir (photos/launches symlinked out of
-    # work_dir, see media_storage.py) is still counted towards work_dir's size.
-    for dirpath, dirnames, filenames in os.walk(path, followlinks=True):
-        for f in filenames:
-            fp = os.path.join(dirpath, f)
-            # skip if it is symbolic link
-            if not os.path.islink(fp):
-                total_size += os.path.getsize(fp)
+    seen = set()
+    pending = [path]
+    now = time.time()
+    while pending:
+        directory = pending.pop()
+        try:
+            dir_stat = os.stat(directory)
+        except OSError:
+            continue
+        identity = (dir_stat.st_dev, dir_stat.st_ino)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        cached = _dir_size_cache.get(directory)
+        if cached and cached[0] == dir_stat.st_mtime_ns:
+            _, file_bytes, subdirs = cached
+        else:
+            file_bytes = 0
+            newest = dir_stat.st_mtime
+            found = []
+            try:
+                with os.scandir(directory) as entries:
+                    for entry in entries:
+                        try:
+                            if entry.is_dir():
+                                found.append(entry.path)
+                            elif not entry.is_symlink():
+                                file_stat = entry.stat(follow_symlinks=False)
+                                file_bytes += file_stat.st_size
+                                newest = max(newest, file_stat.st_mtime)
+                        except OSError:
+                            continue
+            except OSError:
+                continue
+            subdirs = tuple(found)
+            # Appending to a file doesn't touch its directory's mtime, so only
+            # remember directories whose files have all stopped changing.
+            if now - newest > _DIR_SIZE_CACHE_MIN_AGE_S:
+                _dir_size_cache[directory] = (
+                    dir_stat.st_mtime_ns,
+                    file_bytes,
+                    subdirs,
+                )
+            else:
+                _dir_size_cache.pop(directory, None)
+        total_size += file_bytes
+        pending.extend(subdirs)
     return total_size
 
 
