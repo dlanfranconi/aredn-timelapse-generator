@@ -223,6 +223,17 @@ def normalize_launch_event(
     # fallback -- to rule out path traversal via a crafted "id"/"slug" value
     # like "../../../etc/cron.d/x".
     event_id = _slug(str(raw.get("id") or raw.get("slug") or name).strip())
+    # Launch Library 2 lists booster landings only with mode=detailed. Any
+    # booster flying back (Falcon Heavy side boosters too) counts as RTLS.
+    stages = _nested(raw, "rocket", "launcher_stage")
+    landing_types = [
+        _nested(stage, "landing", "type", "abbrev")
+        for stage in (stages if isinstance(stages, list) else [])
+        if isinstance(stage, dict)
+    ]
+    landing = (
+        "RTLS" if "RTLS" in landing_types else next(filter(None, landing_types), "")
+    )
     return {
         "id": event_id,
         "name": str(name),
@@ -230,9 +241,60 @@ def normalize_launch_event(
         "location": str(location or ""),
         "pad": str(pad or ""),
         "status": str(status or ""),
+        "landing": str(landing or ""),
         "launch_time_utc": launch_time.isoformat(),
         "launch_timestamp": launch_time.timestamp(),
         "raw": raw,
+    }
+
+
+# A return-to-launch-site booster lands about 7.5 minutes after liftoff,
+# well after the cameras lose the climbing rocket. It is recorded as a
+# second event "<id>-landing" at that time, so the same plans, cameras,
+# presets and windows apply, and its files say "landing".
+# shortcut: the landing type is read from every schedule refresh, not saved
+# when recording starts, so a type change on Launch Library mid-recording can
+# drop or shorten the landing recording; save it in launch_attempts if that
+# ever happens in practice.
+RTLS_LANDING_DELAY_S = 450
+
+
+def _records_landing_separately(pre_seconds: int, post_seconds: int) -> bool:
+    """False when the launch window already reaches the landing window, so the
+    launch recording covers the landing and a second one would overlap it."""
+    return pre_seconds + post_seconds < RTLS_LANDING_DELAY_S
+
+
+def _event_post_seconds(
+    event: Dict[str, Any], pre_seconds: int, post_seconds: int
+) -> int:
+    """A launch whose landing window would overlap its own window records
+    through the landing in one window instead: one stream per camera, and no
+    launch stop cutting the landing recording."""
+    if event.get("landing") == "RTLS" and not _records_landing_separately(
+        pre_seconds, post_seconds
+    ):
+        return post_seconds + RTLS_LANDING_DELAY_S
+    return post_seconds
+
+
+def _skip_landing(event: Dict[str, Any], pre_seconds: int, post_seconds: int) -> bool:
+    """The landing event has nothing to do when its launch records through it."""
+    return bool(event.get("landing_of")) and not _records_landing_separately(
+        pre_seconds, post_seconds
+    )
+
+
+def _rtls_landing_event(event: Dict[str, Any]) -> Dict[str, Any]:
+    landing_ts = event["launch_timestamp"] + RTLS_LANDING_DELAY_S
+    return {
+        **event,
+        "id": f"{event['id']}-landing",
+        "landing_of": event["id"],
+        "name": f"{event['name']} (landing)",
+        "landing": "",
+        "launch_time_utc": datetime.fromtimestamp(landing_ts, timezone.utc).isoformat(),
+        "launch_timestamp": landing_ts,
     }
 
 
@@ -306,7 +368,12 @@ def _near_matching_launch(
             if not _event_matches(event, plan.get("match") or {}):
                 continue
             launch_ts = float(event["launch_timestamp"])
-            post = int(plan.get("post_seconds") or default_post)
+            pre = int(
+                plan.get("pre_seconds") or workflow.get("default_pre_seconds") or 60
+            )
+            post = _event_post_seconds(
+                event, pre, int(plan.get("post_seconds") or default_post)
+            )
             if launch_ts - NEAR_LAUNCH_LEAD_S <= now_ts <= launch_ts + post + 600:
                 return True
     return False
@@ -385,6 +452,8 @@ def _events_from_raw(raw_data: Any) -> list[Dict[str, Any]]:
         event = normalize_launch_event(raw, index)
         if event:
             events.append(event)
+            if event["landing"] == "RTLS":
+                events.append(_rtls_landing_event(event))
     return events
 
 
@@ -611,6 +680,9 @@ def preview_launch_workflow(
                 continue
             pre_seconds = int(plan.get("pre_seconds") or default_pre)
             post_seconds = int(plan.get("post_seconds") or default_post)
+            if _skip_landing(event, pre_seconds, post_seconds):
+                continue
+            post_seconds = _event_post_seconds(event, pre_seconds, post_seconds)
             camera_plans = (
                 plan.get("cameras") if isinstance(plan.get("cameras"), dict) else {}
             )
@@ -653,6 +725,8 @@ def preview_launch_workflow(
                     "camera_details": camera_details,
                 }
             )
+        if event.get("landing_of") and not event_plans:
+            continue
         events.append(
             {key: value for key, value in event.items() if key != "raw"}
             | {"plans": event_plans}
@@ -709,8 +783,10 @@ def _record_window(
     pre_seconds = int(
         plan.get("pre_seconds") or workflow.get("default_pre_seconds") or 60
     )
-    post_seconds = int(
-        plan.get("post_seconds") or workflow.get("default_post_seconds") or 600
+    post_seconds = _event_post_seconds(
+        event,
+        pre_seconds,
+        int(plan.get("post_seconds") or workflow.get("default_post_seconds") or 600),
     )
     start_utc = launch_time - timedelta(seconds=pre_seconds)
     stop_utc = launch_time + timedelta(seconds=post_seconds)
@@ -771,6 +847,7 @@ def _camera_plan_actions(
     pre_seconds: int,
     post_seconds: int,
 ) -> list[Dict[str, Any]]:
+    separate_landing = _records_landing_separately(pre_seconds, post_seconds)
     launch_ts = float(event["launch_timestamp"])
     actions = []
 
@@ -830,10 +907,18 @@ def _camera_plan_actions(
             or record.get("download_url")
             or record.get("download_command")
         ):
+            # Downloads run one by one in the launch loop: on an RTLS launch
+            # they wait until the landing is recorded, so they can't hold it up.
+            landing_wait = (
+                RTLS_LANDING_DELAY_S
+                if event.get("landing") == "RTLS" and separate_landing
+                else 0
+            )
             add(
                 "download_recording",
                 launch_ts
                 + post_seconds
+                + landing_wait
                 + int(record.get("download_delay_seconds") or 0),
                 "download",
             )
@@ -924,6 +1009,9 @@ def _event_actions(
             continue
         pre_seconds = int(plan.get("pre_seconds") or default_pre)
         post_seconds = int(plan.get("post_seconds") or default_post)
+        if _skip_landing(event, pre_seconds, post_seconds):
+            continue
+        post_seconds = _event_post_seconds(event, pre_seconds, post_seconds)
         for camera_name, camera_plan in camera_plans.items():
             if camera_name not in cameras or not isinstance(camera_plan, dict):
                 continue
@@ -2909,6 +2997,11 @@ def handle_rescheduled_launches(
             # launch), or the new time came in too late to record again.
             if not stopped:
                 attempt["launch_timestamp"] = new_ts
+                # ffmpeg was started with a fixed -t; moving the end lets the
+                # supervisor record on in a new part when it exits early.
+                for key, recorder in _local_rtsp_recorders.items():
+                    if key.startswith(f"{event_id}:"):
+                        recorder["ends_at"] = float(recorder.get("ends_at") or 0) + slip
             continue
 
         wrap_up = _run_wrap_up_actions(config, state, actions, active_view_counter)
