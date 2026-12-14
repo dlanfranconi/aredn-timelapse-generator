@@ -649,6 +649,16 @@ lookahead_hours: 168
 
 Launch Library responses are normalized from fields such as `net`, launch provider, pad, location, mission name, and status.
 
+### Recording Return-To-Launch-Site Landings
+
+When the booster flies back to the launch site (Launch Library landing type `RTLS`, for example LZ-4 at Vandenberg), Fenetre also records the landing, about 7.5 minutes after liftoff. It adds a second event, `<launch id>-landing`, at that time: the same plans, cameras, presets, `pre_seconds` and `post_seconds` apply, and its files land in `launches/<launch id>-landing/`. On these launches the launch's `download_recording` steps also wait about 7.5 minutes more, so SD-card downloads, which run one at a time in the launch loop, start after the landing is recorded. Droneship (`ASDS`) launches record only the launch. When a plan's landing window would overlap its launch window (`pre_seconds + post_seconds` of 450 or more), the two become one: the launch window runs through the end of the landing window (`launch + 450 + post_seconds`), with no separate landing event, so each camera records one stream and the landing is never cut off.
+
+Launch Library includes landings only in detailed mode, so add `mode=detailed` to `schedule_url`. Filtering to your launch site keeps the response small (`location__ids=11` is Vandenberg):
+
+```yaml
+schedule_url: https://ll.thespacedevs.com/2.3.0/launches/upcoming/?format=json&limit=100&ordering=net&mode=detailed&location__ids=11
+```
+
 ### Selecting Launch Locations
 
 Plans filter normalized events. For Vandenberg-only SpaceX launches:
@@ -697,7 +707,7 @@ From 30 minutes before a matched launch until shortly after its window, the sche
 
 When a launch's time moves after its recording started (`dry_run: false` only):
 
-- **Short hold while recording** (under 15 minutes): the recording continues and `record_stop` follows the new launch time.
+- **Short hold while recording** (under 15 minutes): the recording continues and `record_stop` follows the new launch time. A `local_rtsp` recording also moves its end, and continues in a new `-partN` file if ffmpeg reaches its original duration first.
 - **Scrub or long hold** (15 minutes or more), **or a new time announced after the recording ended**: Fenetre runs `record_stop` and `resume_tour`, deletes that launch's folder under `launches/` (the footage can't contain the launch), and clears the launch's completed actions so it records again at the new time. Each reset is listed under `launch_resets` in `state_file`.
 - **A new time that arrives after the new window already started** changes nothing; it's too late to record again.
 - **A launch that drops off the schedule while recording** is stopped 15 minutes after its last known launch time, and its footage is kept, since there's no way to tell why it went away.
