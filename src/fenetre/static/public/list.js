@@ -1868,8 +1868,10 @@ function updateCamera(camera, cameraData) {
     }
     configurePtzPresets(camera, listItem);
     if (isNewCard && singleCameraMode) {
-        // Open the card so every button shows; after configurePtzPresets so the PTZ warm-up starts.
-        listItem.querySelector('.camera-header').click();
+        // Open the card without a click, so no PTZ warm-up starts on load: a forgotten
+        // single-camera tab must not hold a stream open on the mesh. Warm-up starts
+        // only when the user closes and reopens the card (go2rtc preload covers PTZ cameras by default).
+        listItem.querySelector('.camera-details').classList.add('active');
     }
     // Picking a date shows a "Watch" link instead of opening the video: iOS
     // browsers block window.open() from a <select> change, but tapping a real
