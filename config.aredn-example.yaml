@@ -28,7 +28,7 @@ global:
 
   go2rtc:
     enabled: true
-    # Leave blank to let local/offline browsers use the current host on port 1984.
+    # Leave blank to let local/offline browsers get live view from the page's own server (:8888).
     base_url: ""
     # Optional exact browser-host overrides, useful for Cloudflare Tunnel hostnames.
     base_urls:

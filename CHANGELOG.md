@@ -2,6 +2,42 @@
 
 All notable changes to aredn-timelapse-server are documented in this file.
 
+## [2.3.5] - 2026-12-13
+
+### Security
+- Live view no longer needs go2rtc's API port (`1984`), which gives out every
+  camera's password and lets anyone add streams. The public server on `8888`
+  now passes through only go2rtc's player, its websocket (`/api/ws`, only for
+  cameras the visitor may see, re-checked every 30 s) and its HLS files. Mesh
+  browsers use the page's own origin. Stop publishing `1984` and `8554`.
+- `/login?next=` could close the page's script block or send someone to
+  another site after signing in. Both are blocked, and the session cookie is
+  `Secure` when the site is reached over HTTPS.
+- The public camera list didn't escape quotes in display names.
+- Admin-role users could turn off or snapshot cameras not assigned to them,
+  and change the site name or camera order (which dropped the cameras they
+  can't see). Those two settings are now superadmin-only.
+
+### Added
+- `http_server.trusted_proxies`: behind Cloudflare Tunnel, the login lockout
+  uses the visitor's address (`CF-Connecting-IP`) instead of locking a user
+  out for everyone. Only believed on requests from a listed proxy.
+- The launch editor's Plan ID is a dropdown of existing plans (with camera
+  counts) plus **New plan…**, so cameras in a second plan no longer look
+  unselected.
+
+### Fixed
+- The launch editor wrote `scheme: http` and `http_port: 80` for Reolinks,
+  breaking cameras that redirect HTTP to HTTPS. Both now default to
+  "Same as camera URL" and are only saved when set.
+- The launch editor ticked "Keep HD stream if watched" for saved cameras that
+  never had it set, which the backend treats as off.
+
+### Performance
+- The storage check re-read every photo's size every 5 minutes (about two
+  minutes of disk reads per pass on 235k files). Folders whose files haven't
+  changed for an hour are now remembered until they change.
+
 ## [2.3.4] - 2026-12-08
 
 ### Fixed

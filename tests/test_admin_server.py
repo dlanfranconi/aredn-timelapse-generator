@@ -927,6 +927,67 @@ class ConfigServerTestCase(unittest.TestCase):
             updated_data_yaml["cameras"]["cam2"]["url"], "http://localhost/cam2.jpg"
         )
 
+    def _scoped_admin_token(self):
+        self.test_config_data["cameras"] = {
+            "cam1": {"url": "http://localhost/cam1.jpg"},
+            "cam2": {"url": "http://localhost/cam2.jpg"},
+        }
+        self.test_config_data.setdefault("global", {})["deployment_name"] = "orig"
+        self.test_config_data["users"] = {
+            "admin": {
+                "role": "admin",
+                "password_hash": hash_password("adminpw"),
+                "ptz_access": "manual",
+                "ptz_cameras": ["cam1"],
+            },
+        }
+        with open(self.temp_config_file.name, "w") as f:
+            yaml.safe_dump(self.test_config_data, f)
+        flask_app.config["FENETRE_ADMIN_AUTH_ENABLED"] = True
+        token = base64.b64encode(b"admin:adminpw").decode("ascii")
+        return {"Authorization": f"Basic {token}"}
+
+    def test_admin_role_cannot_disable_camera_not_assigned_to_them(self):
+        headers = self._scoped_admin_token()
+        response = self.app.put(
+            "/api/camera/cam2/enabled",
+            data=json.dumps({"enabled": False}),
+            content_type="application/json",
+            headers=headers,
+        )
+        self.assertEqual(response.status_code, 403)
+        with open(self.temp_config_file.name, "r") as f:
+            saved = yaml.safe_load(f)
+        self.assertNotIn("disabled", saved["cameras"]["cam2"])
+
+    def test_admin_role_cannot_capture_camera_not_assigned_to_them(self):
+        headers = self._scoped_admin_token()
+        with patch("fenetre.admin_server.requests.get") as mock_get:
+            response = self.app.post("/api/camera/cam2/capture_for_ui", headers=headers)
+        self.assertEqual(response.status_code, 403)
+        mock_get.assert_not_called()
+
+    def test_admin_role_cannot_change_site_wide_settings(self):
+        headers = self._scoped_admin_token()
+        response = self.app.put(
+            "/api/global/deployment_name",
+            data=json.dumps({"deployment_name": "pwned"}),
+            content_type="application/json",
+            headers=headers,
+        )
+        self.assertEqual(response.status_code, 403)
+        response = self.app.put(
+            "/api/global/camera_order",
+            data=json.dumps({"camera_order": ["cam1"]}),
+            content_type="application/json",
+            headers=headers,
+        )
+        self.assertEqual(response.status_code, 403)
+        with open(self.temp_config_file.name, "r") as f:
+            saved = yaml.safe_load(f)
+        self.assertEqual(saved["global"]["deployment_name"], "orig")
+        self.assertNotIn("camera_order", (saved["global"].get("ui") or {}))
+
     def test_admin_role_cannot_rename_camera_not_assigned_to_them(self):
         self.test_config_data["cameras"] = {
             "cam1": {"url": "http://localhost/cam1.jpg"},

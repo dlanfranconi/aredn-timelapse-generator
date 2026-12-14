@@ -1093,12 +1093,16 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
+    const NEW_LAUNCH_PLAN_OPTION = '__new_launch_plan__';
+    let currentLaunchPlanId = '';
+    let newLaunchPlanId = '';
+
     function selectedLaunchPlanId(workflow) {
         const plans = (workflow && workflow.plans && typeof workflow.plans === 'object' && !Array.isArray(workflow.plans))
             ? workflow.plans
             : {};
-        const current = launchPlanId.value.trim();
-        if (current && plans[current]) {
+        const current = currentLaunchPlanId;
+        if (current && (plans[current] || current === newLaunchPlanId)) {
             return current;
         }
         if (plans['vandenberg-spacex']) {
@@ -1107,6 +1111,40 @@ document.addEventListener('DOMContentLoaded', () => {
         const ids = Object.keys(plans);
         return ids[0] || current || 'vandenberg-spacex';
     }
+
+    function populateLaunchPlanOptions(plans, selectedId) {
+        launchPlanId.innerHTML = '';
+        const ids = Object.keys(plans);
+        if (selectedId && !ids.includes(selectedId)) {
+            ids.push(selectedId);
+        }
+        ids.forEach(id => {
+            const cameraCount = Object.keys((plans[id] || {}).cameras || {}).length;
+            const label = plans[id]
+                ? `${id} (${cameraCount} camera${cameraCount === 1 ? '' : 's'})`
+                : `${id} (new)`;
+            appendOption(launchPlanId, id, label);
+        });
+        appendOption(launchPlanId, NEW_LAUNCH_PLAN_OPTION, 'New plan…');
+        launchPlanId.value = selectedId;
+    }
+
+    launchPlanId.addEventListener('change', () => {
+        if (launchPlanId.value === NEW_LAUNCH_PLAN_OPTION) {
+            const id = (window.prompt('New launch plan ID (for example vandenberg-ula):') || '').trim();
+            if (id) {
+                newLaunchPlanId = id;
+                currentLaunchPlanId = id;
+            }
+        } else {
+            currentLaunchPlanId = launchPlanId.value;
+        }
+        if (loadedConfigData) {
+            syncLaunchInputsFromConfig(loadedConfigData);
+        } else {
+            launchPlanId.value = currentLaunchPlanId;
+        }
+    });
 
     function setLaunchCameraCardEnabled(card) {
         const enabled = card.querySelector('.launch-camera-use').checked;
@@ -1186,8 +1224,6 @@ document.addEventListener('DOMContentLoaded', () => {
         const defaults = {
             vendor,
             download_path: defaultLaunchDownloadPath(configData, cameraName),
-            scheme: 'http',
-            http_port: 80,
             channel: 0,
             stream_type: 'main',
             manual_record: true,
@@ -1268,8 +1304,13 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         if (vendor === 'reolink') {
             record.vendor = 'reolink';
-            record.scheme = (card.querySelector('.launch-camera-api-scheme') || {}).value || 'http';
-            record.http_port = intInputValue(card.querySelector('.launch-camera-http-port'), 80);
+            // Left out unless set, so the camera's own URL decides (an
+            // https:// camera that redirects plain HTTP keeps working).
+            record.scheme = (card.querySelector('.launch-camera-api-scheme') || {}).value || '';
+            const httpPortInput = card.querySelector('.launch-camera-http-port');
+            record.http_port = httpPortInput && httpPortInput.value.trim()
+                ? intInputValue(httpPortInput, '')
+                : '';
             record.channel = intInputValue(card.querySelector('.launch-camera-channel'), 0);
             record.stream_type = (card.querySelector('.launch-camera-stream-type') || {}).value || 'main';
             record.manual_record = (card.querySelector('.launch-camera-manual-record') || {}).checked !== false;
@@ -1437,7 +1478,11 @@ document.addEventListener('DOMContentLoaded', () => {
             const recordConfigured = Boolean(record.vendor || record.start_url || record.start_command || record.stop_url || record.stop_command || record.download_url || record.download_command);
             const launchOptions = [
                 ['launch-camera-record', 'Record on camera', recordConfigured],
-                ['launch-camera-skip-full-viewers', 'Keep HD stream if watched', record.skip_when_full_viewers !== false],
+                // A saved record without the key gets the backend's default (off);
+                // only a camera being added starts from the editor's default.
+                ['launch-camera-skip-full-viewers', 'Keep HD stream if watched', Object.keys(record).length
+                    ? record.skip_when_full_viewers === true
+                    : recordDefaults.skip_when_full_viewers !== false],
             ];
             if (tourEnabled) {
                 launchOptions.unshift(['launch-camera-pause-tour', 'Pause/resume tour', Boolean(cameraPlan.pause_tour || cameraPlan.resume_tour)]);
@@ -1470,9 +1515,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
             const schemeSelect = document.createElement('select');
             schemeSelect.className = 'launch-camera-api-scheme launch-record-field';
+            appendOption(schemeSelect, '', 'Same as camera URL');
             appendOption(schemeSelect, 'http', 'HTTP');
             appendOption(schemeSelect, 'https', 'HTTPS');
-            schemeSelect.value = recordView.scheme === 'https' || recordView.protocol === 'https' ? 'https' : 'http';
+            const recordScheme = String(recordView.scheme || recordView.protocol || '').toLowerCase();
+            schemeSelect.value = ['http', 'https'].includes(recordScheme) ? recordScheme : '';
             appendLaunchField(fields, 'API protocol', schemeSelect, 'reolink');
 
             const manualRecordInput = document.createElement('input');
@@ -1486,7 +1533,8 @@ document.addEventListener('DOMContentLoaded', () => {
             httpPortInput.min = '1';
             httpPortInput.max = '65535';
             httpPortInput.className = 'launch-camera-http-port launch-record-field';
-            httpPortInput.value = recordView.http_port ?? 80;
+            httpPortInput.placeholder = 'Same as camera URL';
+            httpPortInput.value = recordView.http_port ?? '';
             appendLaunchField(fields, 'HTTP port', httpPortInput, 'reolink');
 
             const channelInput = document.createElement('input');
@@ -1596,7 +1644,8 @@ document.addEventListener('DOMContentLoaded', () => {
             : {};
         const plan = plans[planId] || {};
         const match = plan.match || {};
-        launchPlanId.value = planId;
+        currentLaunchPlanId = planId;
+        populateLaunchPlanOptions(plans, planId);
         launchProviders.value = csvFromList(match.providers, 'SpaceX');
         launchLocations.value = csvFromList(match.locations, 'Vandenberg');
         launchPads.value = csvFromList(match.pads, '');
@@ -1799,7 +1848,7 @@ document.addEventListener('DOMContentLoaded', () => {
             workflow.dry_run = launchWorkflowDryRun.checked;
             return;
         }
-        const planId = launchPlanId.value.trim() || 'vandenberg-spacex';
+        const planId = currentLaunchPlanId || 'vandenberg-spacex';
         workflow.enabled = launchWorkflowEnabled.checked;
         workflow.dry_run = launchWorkflowDryRun.checked;
         workflow.schedule_url = launchScheduleUrl.value.trim() || DEFAULT_LAUNCH_SCHEDULE_URL;

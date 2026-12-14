@@ -926,6 +926,7 @@ def _validate_http(cfg: Dict, errors) -> Dict:
         "allow_cors",
         "cors_allow_origin",
         "cors_allow_origins",
+        "trusted_proxies",
     }
     _warn_unknown_keys("http_server", cfg, allowed)
     out = {}
@@ -961,6 +962,18 @@ def _validate_http(cfg: Dict, errors) -> Dict:
             f"http_server.cors_allow_origins: expected list, got {type(origins).__name__}"
         )
         out["cors_allow_origins"] = []
+    proxies = cfg.get("trusted_proxies")
+    if proxies is None:
+        out["trusted_proxies"] = []
+    elif isinstance(proxies, list):
+        out["trusted_proxies"] = [
+            str(proxy).strip() for proxy in proxies if str(proxy or "").strip()
+        ]
+    else:
+        errors.append(
+            f"http_server.trusted_proxies: expected list, got {type(proxies).__name__}"
+        )
+        out["trusted_proxies"] = []
     return out
 
 

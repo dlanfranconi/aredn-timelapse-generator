@@ -65,7 +65,7 @@
         authToken = token || '';
         if (authToken) {
             localStorage.setItem('fenetreAuthToken', authToken);
-            document.cookie = `fenetreAuthToken=${encodeURIComponent(authToken)}; Path=/; SameSite=Lax`;
+            document.cookie = `fenetreAuthToken=${encodeURIComponent(authToken)}; Path=/; SameSite=Lax${window.location.protocol === 'https:' ? '; Secure' : ''}`;
         } else {
             localStorage.removeItem('fenetreAuthToken');
             document.cookie = 'fenetreAuthToken=; Path=/; Max-Age=0; SameSite=Lax';

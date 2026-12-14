@@ -2602,6 +2602,8 @@ def update_config():
 @app.route("/api/global/deployment_name", methods=["PUT"])
 def update_deployment_name():
     try:
+        if not _current_user_is_superadmin():
+            return jsonify({"error": "Only superadmins can change this setting."}), 403
         payload = request.get_json(force=True) or {}
         deployment_name = (payload.get("deployment_name") or "").strip()
         if not deployment_name:
@@ -2670,6 +2672,8 @@ def update_deployment_name():
 @app.route("/api/global/camera_order", methods=["PUT"])
 def update_camera_order():
     try:
+        if not _current_user_is_superadmin():
+            return jsonify({"error": "Only superadmins can change this setting."}), 403
         payload = request.get_json(force=True) or {}
         order = payload.get("camera_order") or []
         if not isinstance(order, list):
@@ -2727,6 +2731,13 @@ def update_camera_order():
 def update_camera_enabled(camera_name):
     """Turn one camera on or off (`disabled: true`) without the full editor."""
     try:
+        if not _current_user_can_act_on_camera(camera_name):
+            return (
+                jsonify(
+                    {"error": f"Not authorized to control camera '{camera_name}'."}
+                ),
+                403,
+            )
         payload = request.get_json(force=True) or {}
         enabled = payload.get("enabled")
         if not isinstance(enabled, bool):
@@ -3418,6 +3429,13 @@ def reveal_ptz_password(camera_name):
 @app.route("/api/camera/<string:camera_name>/capture_for_ui", methods=["POST"])
 def capture_for_ui(camera_name):
     try:
+        if not _current_user_can_act_on_camera(camera_name):
+            return (
+                jsonify(
+                    {"error": f"Not authorized to control camera '{camera_name}'."}
+                ),
+                403,
+            )
         _, config = _load_effective_config_with_raw()
         if "cameras" not in config or camera_name not in config["cameras"]:
             return (

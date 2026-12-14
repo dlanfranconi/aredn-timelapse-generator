@@ -25,13 +25,13 @@ This project started as a fork of [matfra/fenetre.cam](https://github.com/matfra
 | --- | --- |
 | `8888` | Public/private camera dashboard and API |
 | `8889` | Admin/config dashboard |
-| `1984` | go2rtc web UI/API |
-| `8554` | go2rtc RTSP restreaming |
+| `1984` | go2rtc web UI/API (don't publish; live view goes through `8888`) |
+| `8554` | go2rtc RTSP restreaming (don't publish) |
 | `8555/tcp` and `8555/udp` | go2rtc WebRTC |
 
 Expose `8888` as the viewer-facing site. Do not expose a separate static nginx server directly over `/srv/fenetre/data`; that bypasses private-site login and per-camera visibility controls.
 
-**Only forward `8888` beyond a trusted network.** `1984` (go2rtc), `8889` (admin), and `8554`/`8555` (go2rtc RTSP/WebRTC) have no tie to Fenetre's own login or per-camera visibility rules — go2rtc is a separate service with no authentication of its own, so anyone who can reach `1984` can read every camera's RTSP URL, password included, from its API, and gets a live view of every camera published to it (cameras marked `visibility: hidden` are excluded, but `public` and `authenticated` cameras are not). Keep those four ports on a trusted LAN/mesh/VPN only; if you need remote access, put a reverse proxy or tunnel in front of `8888` alone.
+**Only forward `8888` beyond a trusted network.** `1984` (go2rtc), `8889` (admin), and `8554`/`8555` (go2rtc RTSP/WebRTC) have no tie to Fenetre's own login or per-camera visibility rules — go2rtc is a separate service with no authentication of its own, so anyone who can reach `1984` can read every camera's RTSP URL, password included, from its API, and gets a live view of every camera published to it (cameras marked `visibility: hidden` are excluded, but `public` and `authenticated` cameras are not). Don't publish `1984` or `8554` at all, not even on the mesh: browsers get live view through `8888`, which passes on only go2rtc's player and the streams of cameras the visitor may see. Keep `8889` and `8555` on a trusted LAN/mesh/VPN only; if you need remote access, put a reverse proxy or tunnel in front of `8888` alone.
 
 ## Quick Start With Docker
 
@@ -55,8 +55,6 @@ docker run --rm \
   --name fenetre \
   -p 8888:8888 \
   -p 8889:8889 \
-  -p 1984:1984 \
-  -p 8554:8554 \
   -p 8555:8555 \
   -p 8555:8555/udp \
   -e TZ=America/Los_Angeles \
@@ -81,7 +79,7 @@ Open:
 
 - Camera dashboard: `http://HOST:8888/`
 - Admin dashboard: `http://HOST:8889/`
-- go2rtc dashboard: `http://HOST:1984/`
+- go2rtc dashboard (only if you publish it to `127.0.0.1` for debugging): `http://127.0.0.1:1984/`
 
 On first startup, Fenetre creates `admin` / `admin` as a `superadmin` only if the config has no `users:` block. Change that password immediately.
 
@@ -105,8 +103,6 @@ services:
     ports:
       - "8888:8888"
       - "8889:8889"
-      - "1984:1984"
-      - "8554:8554"
       - "8555:8555"
       - "8555:8555/udp"
 
@@ -297,7 +293,7 @@ go2rtc starts automatically when:
 - at least one camera has `rtsp_url` or `ptz_rtsp_url`
 - `FENETRE_GO2RTC` is `auto`, `on`, `true`, or unset
 
-go2rtc has no authentication of its own and no tie to Fenetre's login/visibility rules. Cameras marked `visibility: hidden` are never published to it, but `public` and `authenticated` cameras are, so anyone who can reach port `1984` can view them directly — see [Ports](#ports) for why that port should stay off any network reachable by untrusted viewers.
+go2rtc has no authentication of its own and no tie to Fenetre's login/visibility rules. Cameras marked `visibility: hidden` are never published to it, but `public` and `authenticated` cameras are, so anyone who can reach port `1984` can view them directly — see [Ports](#ports) for why that port should not be published. The public server on `8888` passes on go2rtc's player page, its websocket (`/api/ws`, only for cameras the visitor may see) and its HLS files, and nothing else.
 
 Recommended defaults:
 
@@ -305,7 +301,7 @@ Recommended defaults:
 global:
   go2rtc:
     enabled: true
-    # Leave base_url blank when local/offline users should use the current host on port 1984.
+    # Leave base_url blank when local/offline users should get live view from the page's own server (:8888).
     base_url: ""
     # Optional exact browser-host overrides. Use this for Cloudflare/Tunnel hostnames.
     base_urls:
@@ -338,7 +334,14 @@ For that gap, and for deployments that leave `preload_ptz_streams` off to save b
 
 `source_mode: ffmpeg` makes go2rtc start FFmpeg as the camera-side RTSP client and copy the video stream without transcoding; this is more stable for cameras that play directly but freeze in go2rtc. Set `source_mode: rtsp` globally, or `go2rtc_source_mode: rtsp` on one camera, to use go2rtc's direct RTSP client instead. On lossy point-to-point paths, keep `source_mode: ffmpeg` and set `rtsp_transport: udp` globally or `go2rtc_rtsp_transport: udp` for one camera. That generates `#input=rtsp/udp`, which can keep live video moving through packet loss at the cost of occasional visual corruption. If a substream opens as a black box, try `go2rtc_video_mode: h264` on that camera; it transcodes and uses more CPU, so use it only where needed.
 
-If `base_url` is blank, the public UI builds stream links from the current browser host and the configured go2rtc API port, for example `http://CURRENT_HOST:1984/stream.html?...`. Use `base_urls` for host-specific exceptions such as Cloudflare Tunnel hostnames. The key is the browser host for Fenetre, and the value is the go2rtc browser base URL. Set `base_url` only as a default for every browser host that does not match `base_urls`.
+If `base_url` is blank, the public UI builds stream links on the page's own origin, for example `http://CURRENT_HOST:8888/stream.html?...`, which the Fenetre server passes through to go2rtc. Use `base_urls` for host-specific exceptions such as Cloudflare Tunnel hostnames. The key is the browser host for Fenetre, and the value is the go2rtc browser base URL. Set `base_url` only as a default for every browser host that does not match `base_urls`.
+
+Behind Cloudflare Tunnel (or another reverse proxy), every login reaches `8888` from the tunnel's address, so the login lockout would lock a user out for everyone. List the tunnel in `http_server.trusted_proxies` (an IP or its container name) so Fenetre reads the visitor's real address from `CF-Connecting-IP`, but only on requests that come from the tunnel:
+
+```yaml
+http_server:
+  trusted_proxies: ["cloudflared-tunnel"]
+```
 
 For Cloudflare, use first-level stream hostnames such as `streams-aredncameras.aredn805.net`; multi-level names such as `streams.aredncameras.aredn805.net` are not covered by Cloudflare Universal SSL unless you add Total TLS, Advanced Certificate Manager, or a custom edge certificate. The `base_urls` key should normally be the Fenetre page host, and the value should be the go2rtc stream host. Browser login state is per hostname, so an authenticated local or Tailscale session does not authenticate `https://aredncameras.aredn805.net`; log in on the Cloudflare hostname before opening live streams because Fenetre does not publish stream URLs to anonymous users.
 
@@ -377,7 +380,7 @@ Inspect the generated config:
 docker exec -it fenetre cat /tmp/fenetre-go2rtc.yaml
 ```
 
-If `http://HOST:1984/stream.html?src=fenetre_CAMERA` works but the Fenetre page does not, open `/api/go2rtc/status` as an admin and confirm `runtime_enabled`, `api_reachable`, and either `base_url_configured` or `same_host_fallback_enabled` are true.
+If `http://HOST:8888/stream.html?src=fenetre_CAMERA` works but the Fenetre page does not, open `/api/go2rtc/status` as an admin and confirm `runtime_enabled`, `api_reachable`, and either `base_url_configured` or `same_host_fallback_enabled` are true.
 
 ## PTZ
 
@@ -927,11 +930,13 @@ docker exec -it fenetre sh -c "ffmpeg -hide_banner -loglevel error -rtsp_transpo
   -an -map 0:v:0 -frames:v 1 -f image2pipe -vcodec mjpeg - > /tmp/test.jpg"
 ```
 
-Inspect go2rtc streams:
+Inspect go2rtc streams from inside the container (its API is not published):
 
 ```text
-http://HOST:1984/
+docker exec fenetre wget -qO- http://127.0.0.1:1984/api/streams
 ```
+
+That output contains camera passwords; don't paste it anywhere.
 
 If direct camera RTSP playback is stable but go2rtc pauses or buffers after a few seconds, inspect `/tmp/fenetre-go2rtc.yaml`. Current Fenetre defaults should generate stream sources like `ffmpeg:rtsp://...#video=copy#timeout=30`. On lossy mesh paths, test `go2rtc_rtsp_transport: udp` for the affected camera; the generated source should become `ffmpeg:rtsp://...#video=copy#input=rtsp/udp#timeout=30`. If the low-resolution aiming stream is black, test `go2rtc_video_mode: h264` on that camera. If a source still starts with plain `rtsp://`, reload/save the camera settings so the go2rtc runtime is synced, or set `global.go2rtc.source_mode: ffmpeg`.
 
