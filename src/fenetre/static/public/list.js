@@ -1058,6 +1058,7 @@ function populateTimelapseArchive(select, timelapses, todayStr) {
         .filter(item => item.type === 'daily')
         .filter(item => item.format !== 'm3u8' && item.url);
     select.innerHTML = '';
+    select.parentElement.querySelector('.link-timelapse-archive').hidden = true;
 
     if (archiveItems.length === 0) {
         select.style.display = 'none';
@@ -1311,7 +1312,9 @@ function createCameraListItem(camera) {
                 <a class="link-today" href="#" target="_blank" rel="noopener noreferrer">Today's Pictures</a>
                 <a class="link-timelapse-today" href="#" target="_blank" rel="noopener noreferrer">Today's Timelapse</a>
                 <select class="select-timelapse-archive" aria-label="Timelapse archive"></select>
+                <a class="link-timelapse-archive" href="#" target="_blank" rel="noopener noreferrer" hidden>Watch</a>
                 <a class="link-history" href="#" target="_blank" rel="noopener noreferrer">History</a>
+                <a class="link-only-camera" href="#">Only this camera</a>
             </div>
             <div class="ptz-presets" hidden>
                 <select class="select-ptz-preset" aria-label="PTZ preset"></select>
@@ -1385,6 +1388,10 @@ function createCameraListItem(camera) {
             loadTimelapseArchive(listItem);
         }
     });
+
+    const onlyCameraLink = listItem.querySelector('.link-only-camera');
+    onlyCameraLink.href = `${window.location.pathname}?camera=${encodeURIComponent(id)}`;
+    onlyCameraLink.hidden = singleCameraMode;
 
     return listItem;
 }
@@ -1820,7 +1827,8 @@ function updateCamera(camera, cameraData) {
     let listItem = Array.from(cameraListElement.querySelectorAll('li[data-camera-id]'))
         .find(item => item.dataset.cameraId === id);
 
-    if (!listItem) {
+    const isNewCard = !listItem;
+    if (isNewCard) {
         listItem = createCameraListItem(camera);
         cameraListElement.appendChild(listItem);
     }
@@ -1859,21 +1867,21 @@ function updateCamera(camera, cameraData) {
         cameraDescription.style.display = 'none';
     }
     configurePtzPresets(camera, listItem);
-    // Navigate in the same tab as soon as a date is picked, rather than
-    // opening a new tab: iOS Safari (and every other iOS browser -- Apple
-    // requires them all to use WebKit) does not treat a <select> change
-    // event as a strong enough user gesture to authorize window.open(), so
-    // a new-tab request from here is silently blocked there. Same-tab
-    // navigation via location.assign() has no such restriction and is the
-    // classic cross-browser "jump menu" pattern, so this works everywhere,
-    // iOS included, with a single tap and no extra button.
+    if (isNewCard && singleCameraMode) {
+        // Open the card so every button shows; after configurePtzPresets so the PTZ warm-up starts.
+        listItem.querySelector('.camera-header').click();
+    }
+    // Picking a date shows a "Watch" link instead of opening the video: iOS
+    // browsers block window.open() from a <select> change, but tapping a real
+    // target="_blank" link is a user gesture, so the new tab opens everywhere.
+    const timelapseArchiveLink = listItem.querySelector('.link-timelapse-archive');
     timelapseArchiveSelect.onchange = () => {
         const selectedOption = timelapseArchiveSelect.selectedOptions[0];
-        if (!selectedOption || !selectedOption.value) {
-            return;
+        timelapseArchiveLink.hidden = !selectedOption || !selectedOption.value;
+        if (!timelapseArchiveLink.hidden) {
+            const title = `${displayName} ${selectedOption.dataset.date} Timelapse`;
+            timelapseArchiveLink.href = buildTimelapsePlayerUrl(selectedOption.value, title);
         }
-        const title = `${displayName} ${selectedOption.dataset.date} Timelapse`;
-        window.location.assign(buildTimelapsePlayerUrl(selectedOption.value, title));
     };
 
     if (!timelapseEnabled) {
@@ -1897,6 +1905,16 @@ function updateCamera(camera, cameraData) {
             status.className = 'status offline';
             console.error(`Failed to load metadata for ${id}:`, error);
         });
+}
+
+const singleCameraMode = Boolean(selectCamerasForPage([], window.location.search).onlyCamera);
+
+function showSingleCameraNote(onlyCamera, found) {
+    document.getElementById('single-camera-note').hidden = !onlyCamera;
+    document.getElementById('single-camera-text').textContent = found
+        ? 'Showing one camera.'
+        : 'Camera not found.';
+    document.getElementById('all-cameras-link').href = window.location.pathname;
 }
 
 let lastAutoRefreshAt = 0;
@@ -1934,7 +1952,8 @@ function updateAllCameras() {
             updateHeaderLinks(uiConfig);
             setCartoApiKey(uiConfig.carto_api_key);
 
-            const cameras = data.cameras || [];
+            const { cameras, onlyCamera } = selectCamerasForPage(data.cameras || [], window.location.search);
+            showSingleCameraNote(onlyCamera, cameras.length > 0);
             const visibleCameraIds = new Set(cameras.map(camera => cameraId(camera)));
             cameraListElement.querySelectorAll('li[data-camera-id]').forEach(item => {
                 if (!visibleCameraIds.has(item.dataset.cameraId)) {
