@@ -213,6 +213,17 @@ class ServerIntegrationTest(unittest.TestCase):
         self.assertGreater(len(segment_uris), len(first_segment_uris))
         self.assertEqual(len(segment_uris), len(set(segment_uris)))
 
+        # The server only serves photos of configured, visible cameras.
+        self.config_data["cameras"] = {
+            "testcam": {
+                "url": "http://example.invalid/snap.jpg",
+                "visibility": "public",
+                "disabled": True,
+            },
+        }
+        with open(self.config_path, "w") as f:
+            yaml.dump(self.config_data, f)
+
         load_and_apply_configuration(
             initial_load=True, config_file_override=self.config_path
         )
