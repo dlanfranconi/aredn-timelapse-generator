@@ -7,6 +7,7 @@ from typing import Any, Dict, Tuple, Optional
 import yaml
 
 from fenetre.config_file import load_config_yaml
+from fenetre.http_auth import camera_tls_verify
 
 from fenetre.log_sanitizer import sanitize_text_for_logs
 
@@ -114,6 +115,10 @@ def _log_config_diff(section_name: str, before: Dict, after: Dict):
             "Some values may have been ignored, coerced, or set to defaults.\n"
             f"Configuration diff for '{section_name}':\n{diff_str}"
         )
+
+
+# Spellings http_auth.camera_tls_verify reads as true or false.
+_BOOL_WORDS = {"", "1", "0", "true", "false", "yes", "no", "y", "n", "on", "off"}
 
 
 def _bool(value, path, errors, default=None):
@@ -1374,6 +1379,21 @@ def _validate_cameras(cfg: Dict, errors) -> Dict:
             cam_out["capture_method"] = _str(
                 capture_method, f"cameras.{name}.capture_method", errors
             )
+        if cam.get("verify_ssl") is not None:
+            # As a bool, so snapshot and Reolink launch requests read it alike.
+            cam_out["verify_ssl"] = camera_tls_verify(cam)
+            value = cam["verify_ssl"]
+            if (
+                not isinstance(value, bool)
+                and str(value).strip().lower() not in _BOOL_WORDS
+            ):
+                # A typo must not leave certificate checks off without a word.
+                logger.warning(
+                    "cameras.%s.verify_ssl: %r is not true or false; "
+                    "certificate checks stay off",
+                    name,
+                    value,
+                )
         if cam.get("http_auth") is not None:
             http_auth = _dict(cam.get("http_auth"), f"cameras.{name}.http_auth", errors)
             http_auth_out = {}

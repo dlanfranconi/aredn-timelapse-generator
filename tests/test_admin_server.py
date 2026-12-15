@@ -754,6 +754,43 @@ class ConfigServerTestCase(unittest.TestCase):
         self.assertFalse(mock_fetch.call_args.kwargs["cache_bust"])
 
     @patch("fenetre.admin_server._fetch_snapshot_bytes")
+    def test_save_time_test_follows_the_camera_verify_ssl(self, mock_fetch):
+        self.test_config_data["cameras"]["cam1"]["verify_ssl"] = True
+        with open(self.temp_config_file.name, "w") as f:
+            yaml.safe_dump(self.test_config_data, f)
+        mock_fetch.return_value = (b"jpeg", "image/jpeg", (1920, 1080))
+
+        response = self.app.put(
+            "/api/camera/cam1",
+            data=json.dumps(
+                {"name": "cam1", "url": "https://camera/snap.jpg", "require_test": True}
+            ),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 200, response.get_json())
+        self.assertIs(mock_fetch.call_args.kwargs["camera_config"]["verify_ssl"], True)
+
+    @patch("fenetre.admin_server._fetch_snapshot_bytes")
+    def test_snapshot_test_follows_the_camera_verify_ssl(self, mock_fetch):
+        # The Test button must check the certificate like real capture does.
+        self.test_config_data["cameras"]["cam1"]["verify_ssl"] = True
+        with open(self.temp_config_file.name, "w") as f:
+            yaml.safe_dump(self.test_config_data, f)
+        mock_fetch.return_value = (b"jpeg", "image/jpeg", (1920, 1080))
+
+        response = self.app.post(
+            "/api/camera/test_snapshot",
+            data=json.dumps(
+                {"camera_name": "cam1", "url": "https://camera/snapshot.jpg"}
+            ),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIs(mock_fetch.call_args.kwargs["camera_config"]["verify_ssl"], True)
+
+    @patch("fenetre.admin_server._fetch_snapshot_bytes")
     def test_snapshot_test_uses_snapshot_auth_fields(self, mock_fetch):
         mock_fetch.return_value = (b"jpeg", "image/jpeg", (1920, 1080))
 

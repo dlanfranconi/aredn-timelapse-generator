@@ -2852,7 +2852,8 @@ def test_snapshot_url():
             _fill_url_credentials(value, username, password)
             for value in (url, rtsp_url, ptz_rtsp_url)
         )
-        camera_config = {}
+        # Check the certificate like real capture does for this camera.
+        camera_config = {"verify_ssl": existing_camera.get("verify_ssl", False)}
         if payload.get("snapshot_username") or payload.get("snapshot_password"):
             camera_config["http_auth"] = {
                 "type": payload.get("snapshot_auth_type") or "basic",
@@ -3298,7 +3299,11 @@ def update_camera(camera_name):
                     camera["url"],
                     timeout_s=camera.get("timeout_s", 15),
                     cache_bust=camera.get("cache_bust", True),
-                    camera_config=camera,
+                    # The form has no verify_ssl; check like real capture does.
+                    camera_config={
+                        **camera,
+                        "verify_ssl": old_camera.get("verify_ssl", False),
+                    },
                 )
 
         rename_changes = {}
