@@ -112,6 +112,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const launchPreSeconds = document.getElementById('launchPreSeconds');
     const launchPostSeconds = document.getElementById('launchPostSeconds');
     const launchCameraPlans = document.getElementById('launchCameraPlans');
+    const launchCameraOverview = document.getElementById('launchCameraOverview');
     const previewLaunchWorkflowBtn = document.getElementById('previewLaunchWorkflowBtn');
     const saveLaunchWorkflowBtn = document.getElementById('saveLaunchWorkflowBtn');
     const launchPreviewResult = document.getElementById('launchPreviewResult');
@@ -1395,6 +1396,7 @@ document.addEventListener('DOMContentLoaded', () => {
         launchCameraPlans.innerHTML = '';
         if (!names.length) {
             launchCameraPlans.textContent = 'No cameras configured.';
+            launchCameraOverview.innerHTML = '';
             return;
         }
         const planCameras = (plan.cameras && typeof plan.cameras === 'object') ? plan.cameras : {};
@@ -1424,7 +1426,10 @@ document.addEventListener('DOMContentLoaded', () => {
             enabledInput.checked = Boolean(planCameras[cameraName]);
             enabledLabel.appendChild(enabledInput);
             enabledLabel.appendChild(document.createTextNode('Rocket launch camera'));
+            const alsoIn = document.createElement('span');
+            alsoIn.className = 'launch-camera-also-in';
             header.appendChild(title);
+            header.appendChild(alsoIn);
             header.appendChild(enabledLabel);
             card.appendChild(header);
 
@@ -1612,6 +1617,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 input.addEventListener('change', () => {
                     syncLaunchRecordVendorState(card);
                     setLaunchCameraCardEnabled(card);
+                    if (input.classList.contains('launch-camera-use')) {
+                        renderLaunchCameraOverview();
+                    }
                 });
             });
             card.querySelectorAll('.launch-reolink-test-button').forEach(button => {
@@ -1627,6 +1635,73 @@ document.addEventListener('DOMContentLoaded', () => {
             syncLaunchRecordVendorState(card);
             setLaunchCameraCardEnabled(card);
         });
+        renderLaunchCameraOverview();
+    }
+
+    // Every plan's cameras in one table, so a camera put in two plans (two
+    // recordings of the same launch) shows up without opening each plan.
+    function renderLaunchCameraOverview() {
+        if (!launchCameraOverview) {
+            return;
+        }
+        const workflow = (((loadedConfigData || {}).global) || {}).launch_workflow || {};
+        const plans = workflow.plans && typeof workflow.plans === 'object' && !Array.isArray(workflow.plans)
+            ? workflow.plans
+            : {};
+        const ticked = Array.from(launchCameraPlans.querySelectorAll('.launch-camera-card'))
+            .filter(card => card.querySelector('.launch-camera-use').checked)
+            .map(card => card.dataset.camera);
+        const use = launchCameraPlanUse(
+            plans, currentLaunchPlanId, ticked, Object.keys((loadedConfigData || {}).cameras || {})
+        );
+        const plansByCamera = Object.fromEntries(use.rows.map(row => [row.camera, row.plans]));
+        launchCameraPlans.querySelectorAll('.launch-camera-card').forEach(card => {
+            const others = (plansByCamera[card.dataset.camera] || []).filter(id => id !== currentLaunchPlanId);
+            card.querySelector('.launch-camera-also-in').textContent = others.length
+                ? `Also in: ${others.join(', ')}`
+                : '';
+        });
+
+        launchCameraOverview.innerHTML = '';
+        if (!use.rows.length) {
+            return;
+        }
+        const table = document.createElement('table');
+        table.className = 'launch-camera-overview-table';
+        const headRow = table.createTHead().insertRow();
+        const cameraHeader = document.createElement('th');
+        cameraHeader.textContent = 'Camera';
+        headRow.appendChild(cameraHeader);
+        use.planIds.forEach(planId => {
+            const th = document.createElement('th');
+            th.textContent = use.disabledPlanIds.includes(planId) ? `${planId} (disabled)` : planId;
+            if (planId === currentLaunchPlanId) {
+                th.classList.add('open-plan');
+            }
+            headRow.appendChild(th);
+        });
+        const warningHeader = document.createElement('th');
+        warningHeader.textContent = 'Note';
+        headRow.appendChild(warningHeader);
+        const body = table.createTBody();
+        use.rows.forEach(row => {
+            const tr = body.insertRow();
+            tr.classList.toggle('doubled', row.doubled);
+            tr.insertCell().textContent = row.camera;
+            use.planIds.forEach(planId => {
+                const cell = tr.insertCell();
+                cell.textContent = row.plans.includes(planId) ? '✓' : '';
+                if (planId === currentLaunchPlanId) {
+                    cell.classList.add('open-plan');
+                }
+            });
+            tr.insertCell().textContent = row.doubled
+                ? `In ${row.plans.filter(id => !use.disabledPlanIds.includes(id)).length} enabled plans: records twice when they match the same launch`
+                : '';
+        });
+        const caption = table.createCaption();
+        caption.textContent = 'All launch plans (unsaved changes to the open plan included)';
+        launchCameraOverview.appendChild(table);
     }
 
     function syncLaunchInputsFromConfig(configData) {

@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Fenetre Configuration</title>
-    <link rel="stylesheet" href="/static/admin/style.css?v=20261204-passwords">
+    <link rel="stylesheet" href="/static/admin/style.css?v=20261215-overview">
 </head>
 <body>
     <script src="/static/admin/theme.js?v=20261130-night"></script>
@@ -155,6 +155,7 @@
             <div class="section-header subsection-header">
                 <h3>Launch Cameras</h3>
             </div>
+            <div id="launchCameraOverview" class="launch-camera-overview" aria-live="polite"></div>
             <div id="launchCameraPlans" class="launch-camera-list">
                 Load the config to select launch cameras.
             </div>
@@ -537,7 +538,8 @@
         <footer id="appFooter" class="app-footer"></footer>
     </div>
 
-    <script src="/static/admin/app.js?v=20261213-plans"></script>
+    <script src="/static/admin/launch_overview.js?v=20261215-overview"></script>
+    <script src="/static/admin/app.js?v=20261215-overview"></script>
     <script src="/static/admin/sun_tracking.js?v=20261204-aim"></script>
 </body>
 </html>
