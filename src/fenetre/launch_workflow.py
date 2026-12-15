@@ -1804,53 +1804,68 @@ def _reolink_download_files(
             "Reolink download_method must be either Download or Playback."
         )
     downloaded = []
-    for index, file in enumerate(files, start=1):
-        source = str(file.get("name") or "")
-        if not source:
-            continue
-        output_path = _download_path_for_index(download_path, index, len(files))
-        directory = os.path.dirname(output_path)
-        if directory:
-            os.makedirs(directory, exist_ok=True)
-        params = _reolink_request_params(context, record, command)
-        params.update({"source": source, "output": os.path.basename(output_path)})
-        read_timeout = float(
-            record.get("download_timeout_s") or record.get("timeout_s") or 120
-        )
-        tmp_path = f"{output_path}.download-tmp"
-        size = 0
-        # Stream to disk: continuous SD recordings can be hundreds of MB.
-        with requests.request(
-            "GET",
-            _reolink_api_url(context, record),
-            verify=bool(context.get("verify_ssl", False)),
-            params=params,
-            timeout=(20, read_timeout),
-            stream=True,
-        ) as response:
-            response.raise_for_status()
-            with open(tmp_path, "wb") as output_file:
-                for chunk in response.iter_content(chunk_size=256 * 1024):
-                    if chunk:
-                        output_file.write(chunk)
-                        size += len(chunk)
-        os.replace(tmp_path, output_path)
-        if len(files) <= 1:
-            finalize_recording(output_path)
-        else:
-            # Hidden from Past Launches until joined into one file below.
-            with _finalizing_lock:
-                _finalizing_paths.add(os.path.abspath(output_path))
-        downloaded.append(
-            {
-                "source": source,
-                "download_path": output_path,
-                "bytes": size,
-                "url": _sanitize_url_for_logs(
-                    f"{_reolink_api_url(context, record)}?{urlencode(params)}"
-                ),
-            }
-        )
+    tmp_path = ""
+    try:
+        for index, file in enumerate(files, start=1):
+            source = str(file.get("name") or "")
+            if not source:
+                continue
+            output_path = _download_path_for_index(download_path, index, len(files))
+            directory = os.path.dirname(output_path)
+            if directory:
+                os.makedirs(directory, exist_ok=True)
+            params = _reolink_request_params(context, record, command)
+            params.update({"source": source, "output": os.path.basename(output_path)})
+            read_timeout = float(
+                record.get("download_timeout_s") or record.get("timeout_s") or 120
+            )
+            tmp_path = f"{output_path}.download-tmp"
+            size = 0
+            # Stream to disk: continuous SD recordings can be hundreds of MB.
+            with requests.request(
+                "GET",
+                _reolink_api_url(context, record),
+                verify=bool(context.get("verify_ssl", False)),
+                params=params,
+                timeout=(20, read_timeout),
+                stream=True,
+            ) as response:
+                response.raise_for_status()
+                with open(tmp_path, "wb") as output_file:
+                    for chunk in response.iter_content(chunk_size=256 * 1024):
+                        if chunk:
+                            output_file.write(chunk)
+                            size += len(chunk)
+            os.replace(tmp_path, output_path)
+            if len(files) <= 1:
+                finalize_recording(output_path)
+            else:
+                # Hidden from Past Launches until joined into one file below.
+                with _finalizing_lock:
+                    _finalizing_paths.add(os.path.abspath(output_path))
+            downloaded.append(
+                {
+                    "source": source,
+                    "download_path": output_path,
+                    "bytes": size,
+                    "url": _sanitize_url_for_logs(
+                        f"{_reolink_api_url(context, record)}?{urlencode(params)}"
+                    ),
+                }
+            )
+    except Exception:
+        # Pieces left in _finalizing_paths stayed hidden (and made a scrub
+        # wait FINALIZE_WAIT_S) until a restart. Finished pieces stay on disk,
+        # as they did after a restart; a retry downloads them again.
+        # shortcut: kept pieces show in Past Launches without the faststart
+        # remux, and a retry does not resume; add both if SD downloads fail often.
+        with _finalizing_lock:
+            _finalizing_paths.difference_update(
+                os.path.abspath(item["download_path"]) for item in downloaded
+            )
+        if tmp_path and os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        raise
     if len(downloaded) > 1:
         pieces = [item["download_path"] for item in downloaded]
         try:

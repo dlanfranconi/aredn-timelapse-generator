@@ -12,6 +12,7 @@ import yaml
 # Import the functions/classes to be tested
 from fenetre.cameras_metadata import build_cameras_metadata, write_cameras_metadata
 from fenetre.config import ConfigError, config_load
+from fenetre.http_auth import camera_tls_verify
 from fenetre.fenetre import _cors_allow_origin_for_request, load_and_apply_configuration
 from fenetre.go2rtc import build_go2rtc_runtime_config, write_go2rtc_runtime_config
 
@@ -98,6 +99,47 @@ class FenetreConfigTestCase(unittest.TestCase):
         self.assertIn("cam1", cameras_conf)
         self.assertEqual(cameras_conf["cam1"]["url"], "http://cam1")
         self.assertTrue(admin_server_conf["enabled"])
+
+    def test_camera_verify_ssl_survives_validation(self):
+        # README: "Set verify_ssl: true if a camera has a certificate worth
+        # verifying". Validation used to drop the key, so HTTPS snapshot
+        # requests never checked the certificate.
+        test_data = {
+            "global": {"work_dir": self.mock_work_dir, "timezone": "UTC"},
+            "cameras": {
+                "checked": {"url": "https://cam1", "verify_ssl": True},
+                "default": {"url": "https://cam2"},
+                "string": {"url": "https://cam3", "verify_ssl": "y"},
+            },
+        }
+        _, cameras_conf, _, _, _ = config_load(self._create_temp_config_file(test_data))
+
+        self.assertTrue(camera_tls_verify(cameras_conf["checked"]))
+        self.assertFalse(camera_tls_verify(cameras_conf["default"]))
+        # Normalized to a bool, so every reader (snapshots, Reolink launch
+        # requests) agrees on string values.
+        self.assertIs(cameras_conf["string"]["verify_ssl"], True)
+
+    def test_camera_verify_ssl_typo_warns_and_stays_off(self):
+        # A config that loaded before must still load; a typo is logged so
+        # certificate checks are not left off without a word.
+        test_data = {
+            "global": {"work_dir": self.mock_work_dir, "timezone": "UTC"},
+            "cameras": {
+                "cam1": {"url": "https://cam1", "verify_ssl": "ture"},
+                "cam2": {"url": "https://cam2", "verify_ssl": ""},
+            },
+        }
+        with self.assertLogs("fenetre.config", level="WARNING") as logs:
+            _, cameras_conf, _, _, _ = config_load(
+                self._create_temp_config_file(test_data)
+            )
+
+        self.assertIs(cameras_conf["cam1"]["verify_ssl"], False)
+        self.assertIs(cameras_conf["cam2"]["verify_ssl"], False)
+        warnings = [line for line in logs.output if "verify_ssl" in line]
+        self.assertTrue(any("cameras.cam1.verify_ssl" in line for line in warnings))
+        self.assertFalse(any("cameras.cam2.verify_ssl" in line for line in warnings))
 
     def test_mqtt_tls_options_are_validated(self):
         test_data = {
