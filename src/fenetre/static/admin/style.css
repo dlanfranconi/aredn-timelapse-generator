@@ -2215,3 +2215,61 @@ body.dark-mode .admin-theme-toggle .icon-moon {
 body.dark-mode .admin-theme-toggle .icon-sun {
     display: block;
 }
+
+.launch-camera-overview {
+    overflow-x: auto;
+    margin-bottom: 12px;
+}
+
+.launch-camera-overview-table {
+    border-collapse: collapse;
+    font-size: 0.9em;
+}
+
+.launch-camera-overview-table caption {
+    caption-side: top;
+    text-align: left;
+    color: #555;
+    padding-bottom: 4px;
+}
+
+.launch-camera-overview-table th,
+.launch-camera-overview-table td {
+    border: 1px solid #ddd;
+    padding: 4px 8px;
+    text-align: left;
+}
+
+.launch-camera-overview-table .open-plan {
+    background-color: #eef5ff;
+}
+
+.launch-camera-overview-table tr.doubled td {
+    background-color: #f8d7da;
+    color: #721c24;
+}
+
+.launch-camera-also-in {
+    color: #555;
+    font-size: 0.85em;
+    margin-left: auto;
+}
+
+body.dark-mode .launch-camera-overview-table th,
+body.dark-mode .launch-camera-overview-table td {
+    border-color: #3a3a3a;
+}
+
+body.dark-mode .launch-camera-overview-table .open-plan {
+    background-color: #1f2a3a;
+}
+
+body.dark-mode .launch-camera-overview-table tr.doubled td {
+    background-color: #4a1f24;
+    color: #f5c6cb;
+}
+
+body.dark-mode .launch-camera-overview-table caption,
+body.dark-mode .launch-camera-also-in {
+    color: #b0b0b0;
+}
