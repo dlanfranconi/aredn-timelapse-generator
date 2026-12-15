@@ -16,15 +16,46 @@ permissions:
   packages: write
 
 jobs:
+  # A separate job, so the test-only packages (pytest, black) never run next to
+  # the push token or in the workspace the image is built from.
+  test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Run frontend tests
+        run: node --test tests/js/*.test.js
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      # ffmpeg: without it the launch recording tests skip instead of running.
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
+      # Only tests/: itests/ has a test that already fails on Main.
+      - name: Run Python tests
+        run: |
+          pip install -e '.[dev]'
+          pytest -q tests
+
   build-and-push:
+    needs: test
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Run frontend tests
-        run: node --test tests/js/*.test.js
+        with:
+          persist-credentials: false
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
