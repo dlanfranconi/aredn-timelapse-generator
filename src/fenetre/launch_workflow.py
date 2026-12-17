@@ -949,7 +949,7 @@ def cameras_in_launch_window(
     for event in events:
         for action in _event_actions(config, event):
             due = _parse_datetime(action["due_at"])
-            if due is None:
+            if due is None or action["kind"] == "download_recording":
                 continue
             if abs((due - now).total_seconds()) <= LAUNCH_CAMERA_MARGIN_S or (
                 action["kind"] in SETUP_ACTION_KINDS
