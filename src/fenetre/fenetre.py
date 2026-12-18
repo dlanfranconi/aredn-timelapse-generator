@@ -101,6 +101,7 @@ from fenetre.daylight import observe_daylight_frame, run_end_of_day
 from fenetre.launch_workflow import (
     camera_name_for_recording_path,
     cameras_in_launch_window,
+    local_rtsp_recording_active,
     list_past_launch_recordings,
     preview_launch_workflow,
     run_due_launch_actions,
@@ -118,13 +119,14 @@ from fenetre.ptz import (
     normalize_presets,
     nudge_move,
     ptz_status,
+    set_ir_cut_filter,
     set_tour_state,
     stop_move,
     absolute_move,
     lock_status,
     seconds_since_manual_control,
 )
-from fenetre import astro_ptz
+from fenetre import astro_ptz, ptz_color
 from fenetre.timelapse import (
     add_to_timelapse_queue,
     create_incremental_hls_timelapse,
@@ -3497,6 +3499,10 @@ def main(argv):
     astro_ptz_thread = Thread(target=astro_ptz_loop, daemon=True, name="astro_ptz_loop")
     astro_ptz_thread.start()
     logger.info(f"Starting thread {astro_ptz_thread.name}")
+    # Its own thread, so an offline camera can't delay sun tracking.
+    ptz_color_thread = Thread(target=ptz_color_loop, daemon=True, name="ptz_color_loop")
+    ptz_color_thread.start()
+    logger.info(f"Starting thread {ptz_color_thread.name}")
 
     # Scanning every day folder can take minutes on a large archive on a
     # spinning disk, so do it in the background. The archive and timelapse
@@ -4055,6 +4061,34 @@ def astro_ptz_loop():
                 )
             except Exception as exc:
                 logger.warning("Sun tracking run failed: %s", exc, exc_info=True)
+        interruptible_sleep(ASTRO_PTZ_TICK_S, exit_event)
+
+
+def ptz_color_loop():
+    """Switch cameras with ptz.color_hours between color and automatic."""
+    while not exit_event.is_set():
+        cameras = cameras_config or {}
+        if any(
+            ptz_color.color_hours_enabled(cfg)
+            for cfg in cameras.values()
+            if isinstance(cfg, dict)
+        ):
+            try:
+                launch_cameras = cameras_in_launch_window(
+                    {"global": global_config or {}, "cameras": cameras}
+                )
+                # The schedule can drop a launch while it is still in flight.
+                launch_cameras |= {
+                    name for name in cameras if local_rtsp_recording_active(name)
+                }
+                ptz_color.keeper.tick(
+                    cameras,
+                    launch_cameras,
+                    set_ir_cut_filter,
+                    datetime.now(_site_timezone()),
+                )
+            except Exception as exc:
+                logger.warning("PTZ color run failed: %s", exc, exc_info=True)
         interruptible_sleep(ASTRO_PTZ_TICK_S, exit_event)
 
 

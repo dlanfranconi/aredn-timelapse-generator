@@ -324,6 +324,13 @@ class LaunchWindowTest(unittest.TestCase):
         self.assertEqual(cameras_in_launch_window(config, at(2)), {"ptz1"})
         self.assertEqual(cameras_in_launch_window(config, at(4.5)), {"ptz1"})
         self.assertEqual(cameras_in_launch_window(config, at(10)), set())
+        # Downloading the recording later doesn't need the camera's view.
+        plan = config["global"]["launch_workflow"]["plans"]["v"]
+        plan["cameras"]["ptz1"]["record"] = {
+            "download_url": "http://cam/clip",
+            "download_delay_seconds": 420,
+        }
+        self.assertEqual(cameras_in_launch_window(config, at(10)), set())
 
 
 if __name__ == "__main__":

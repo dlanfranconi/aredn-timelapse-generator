@@ -506,6 +506,19 @@ ptz:
         - {label: Tep site, azimuth: 55.2, pan: -0.69}
 ```
 
+### Color Hours
+
+PTZ cameras switch to black-and-white infrared when it gets dark. With `color_hours`, Fenetre keeps a camera in color for longer around sunrise and sunset, and also during night launches when a launch plan uses the camera (from 2 minutes before its first step to 2 minutes after its window). The rest of the time the camera decides by itself (ONVIF `AUTO`).
+
+```yaml
+ptz:
+  color_hours:
+    before_sunrise_min: 60   # color from 60 minutes before sunrise
+    after_sunset_min: 60     # until 60 minutes after sunset
+```
+
+The camera needs `lat`/`lon` and must support the ONVIF `IrCutFilter` setting. Leave `color_hours` out for cameras that should stay in color all night. If you remove it later, set the camera's day/night mode back to automatic in its own web page.
+
 ## Image Profiles
 
 Image profiles are optional HTTP/API hooks for camera image tuning. They are not RTSP stream profiles. Use them for day, sunset, night, or launch-specific camera settings such as exposure, brightness, contrast, IR/white light, WDR, or other vendor image controls.

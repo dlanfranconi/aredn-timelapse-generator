@@ -8,6 +8,8 @@ import requests
 
 from fenetre.http_auth import camera_tls_verify
 
+ONVIF_TIMEOUT_S = 10
+
 
 class PTZError(RuntimeError):
     pass
@@ -468,6 +470,7 @@ def wait_for_ptz_idle(
 def _onvif_camera(ptz_config: Dict[str, Any]):
     try:
         from onvif import ONVIFCamera
+        from zeep import Transport
     except ImportError as exc:
         raise PTZBackendUnavailable(
             "ONVIF PTZ backend is not installed. Install the ptz optional dependency."
@@ -478,7 +481,14 @@ def _onvif_camera(ptz_config: Dict[str, Any]):
     try:
         return _retry_onvif_setup(
             lambda: ONVIFCamera(
-                host, port, ptz_config.get("username"), ptz_config.get("password")
+                host,
+                port,
+                ptz_config.get("username"),
+                ptz_config.get("password"),
+                # Without these a stalled camera would hold its lock forever.
+                transport=Transport(
+                    timeout=ONVIF_TIMEOUT_S, operation_timeout=ONVIF_TIMEOUT_S
+                ),
             )
         )
     except Exception as exc:
@@ -1031,6 +1041,27 @@ def focus_move(
         "session": session,
         "move_duration_s": move_duration_s,
     }
+
+
+def set_ir_cut_filter(camera_config: Dict[str, Any], mode: str) -> None:
+    """``ON`` is color, ``OFF`` is infrared, ``AUTO`` is the camera's choice."""
+    ptz_config = camera_config.get("ptz") or {}
+    with _endpoint_lock(ptz_config):
+        imaging_service, source_token = _onvif_imaging_service_and_source_token(
+            ptz_config
+        )
+        # Not _call_ptz_operation: its backoff after a failure would also
+        # block the preset move of a launch.
+        try:
+            imaging_service.SetImagingSettings(
+                {
+                    "VideoSourceToken": source_token,
+                    "ImagingSettings": {"IrCutFilter": mode},
+                    "ForcePersistence": False,
+                }
+            )
+        except Exception as exc:
+            raise PTZError(f"Could not set the IR cut filter: {exc}") from exc
 
 
 def stop_move(camera_name: str, camera_config: Dict[str, Any]) -> Dict[str, Any]:

@@ -1666,6 +1666,7 @@ class ConfigServerTestCase(unittest.TestCase):
                     "username": "operator",
                     "password": "existing-secret",
                     "astro": {"enabled": True, "calibration": {"points": []}},
+                    "color_hours": {"before_sunrise_min": 60},
                 },
             }
         }
@@ -1716,6 +1717,7 @@ class ConfigServerTestCase(unittest.TestCase):
         self.assertEqual(
             camera["ptz"]["astro"], {"enabled": True, "calibration": {"points": []}}
         )
+        self.assertEqual(camera["ptz"]["color_hours"], {"before_sunrise_min": 60})
 
     def test_update_camera_renames_references_and_moves_photo_directory(self):
         work_dir = tempfile.mkdtemp()

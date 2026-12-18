@@ -1,6 +1,6 @@
 import threading
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 
 from fenetre.ptz import (
     PTZBackendUnavailable,
@@ -142,12 +142,12 @@ class PTZTestCase(unittest.TestCase):
             }
         }
 
-        with patch.dict("sys.modules", {"onvif": onvif_module}):
+        with patch.dict("sys.modules", {"onvif": onvif_module, "zeep": MagicMock()}):
             result = goto_preset("cam1", camera_config, "home")
 
         self.assertTrue(result["ok"])
         onvif_module.ONVIFCamera.assert_called_once_with(
-            "192.0.2.10", 8899, "operator", "secret"
+            "192.0.2.10", 8899, "operator", "secret", transport=ANY
         )
         self.assertEqual(request.ProfileToken, "profile-1")
         self.assertEqual(request.PresetToken, "1")
@@ -174,7 +174,7 @@ class PTZTestCase(unittest.TestCase):
             }
         }
 
-        with patch.dict("sys.modules", {"onvif": onvif_module}):
+        with patch.dict("sys.modules", {"onvif": onvif_module, "zeep": MagicMock()}):
             result = goto_preset("cam1", camera_config, "1")
 
         self.assertTrue(result["ok"])
@@ -198,7 +198,7 @@ class PTZTestCase(unittest.TestCase):
             }
         }
 
-        with patch.dict("sys.modules", {"onvif": onvif_module}):
+        with patch.dict("sys.modules", {"onvif": onvif_module, "zeep": MagicMock()}):
             with self.assertRaisesRegex(
                 PTZError,
                 "Could not connect to ONVIF service at 10.1.64.69:8899",
@@ -339,7 +339,7 @@ class PTZTestCase(unittest.TestCase):
             received["idle"] = idle
             settled.set()
 
-        with patch.dict("sys.modules", {"onvif": onvif_module}):
+        with patch.dict("sys.modules", {"onvif": onvif_module, "zeep": MagicMock()}):
             goto_preset(
                 "cam1",
                 camera_config,
@@ -375,7 +375,7 @@ class PTZTestCase(unittest.TestCase):
             }
         }
 
-        with patch.dict("sys.modules", {"onvif": onvif_module}):
+        with patch.dict("sys.modules", {"onvif": onvif_module, "zeep": MagicMock()}):
             result = discover_presets("cam1", camera_config, "operator")
 
         self.assertEqual(
@@ -409,9 +409,9 @@ class PTZTestCase(unittest.TestCase):
             }
         }
 
-        with patch.dict("sys.modules", {"onvif": onvif_module}), patch(
-            "fenetre.ptz.time.sleep"
-        ) as mock_sleep:
+        with patch.dict(
+            "sys.modules", {"onvif": onvif_module, "zeep": MagicMock()}
+        ), patch("fenetre.ptz.time.sleep") as mock_sleep:
             result = nudge_move(
                 "cam1",
                 camera_config,
@@ -423,7 +423,7 @@ class PTZTestCase(unittest.TestCase):
             )
 
         onvif_module.ONVIFCamera.assert_called_once_with(
-            "192.0.2.10", 8899, "operator", "secret"
+            "192.0.2.10", 8899, "operator", "secret", transport=ANY
         )
         media.GetProfiles.assert_called_once_with()
         ptz.create_type.assert_any_call("ContinuousMove")
@@ -462,7 +462,7 @@ class PTZTestCase(unittest.TestCase):
             }
         }
 
-        with patch.dict("sys.modules", {"onvif": onvif_module}):
+        with patch.dict("sys.modules", {"onvif": onvif_module, "zeep": MagicMock()}):
             result = stop_move("cam1", camera_config)
 
         self.assertTrue(result["ok"])
@@ -492,7 +492,7 @@ class PTZTestCase(unittest.TestCase):
             }
         }
 
-        with patch.dict("sys.modules", {"onvif": onvif_module}):
+        with patch.dict("sys.modules", {"onvif": onvif_module, "zeep": MagicMock()}):
             stop_move("cam1", camera_config)
             stop_move("cam1", camera_config)
 
@@ -523,9 +523,9 @@ class PTZTestCase(unittest.TestCase):
             }
         }
 
-        with patch.dict("sys.modules", {"onvif": onvif_module}), patch(
-            "fenetre.ptz.time.sleep"
-        ) as mock_sleep:
+        with patch.dict(
+            "sys.modules", {"onvif": onvif_module, "zeep": MagicMock()}
+        ), patch("fenetre.ptz.time.sleep") as mock_sleep:
             result = nudge_move(
                 "cam1",
                 camera_config,
@@ -571,9 +571,9 @@ class PTZTestCase(unittest.TestCase):
             }
         }
 
-        with patch.dict("sys.modules", {"onvif": onvif_module}), patch(
-            "fenetre.ptz.time.sleep"
-        ) as mock_sleep:
+        with patch.dict(
+            "sys.modules", {"onvif": onvif_module, "zeep": MagicMock()}
+        ), patch("fenetre.ptz.time.sleep") as mock_sleep:
             result = focus_move(
                 "cam1",
                 camera_config,
@@ -651,7 +651,7 @@ class PTZTestCase(unittest.TestCase):
             }
         }
 
-        with patch.dict("sys.modules", {"onvif": onvif_module}):
+        with patch.dict("sys.modules", {"onvif": onvif_module, "zeep": MagicMock()}):
             result = set_tour_state("cam1", camera_config, "pause")
 
         self.assertTrue(result["ok"])
@@ -692,7 +692,7 @@ class PTZTestCase(unittest.TestCase):
             }
         }
 
-        with patch.dict("sys.modules", {"onvif": onvif_module}):
+        with patch.dict("sys.modules", {"onvif": onvif_module, "zeep": MagicMock()}):
             result = set_tour_state("cam1", camera_config, "stop")
 
         self.assertTrue(result["ok"])
@@ -767,7 +767,7 @@ class PTZTestCase(unittest.TestCase):
             }
         }
 
-        with patch.dict("sys.modules", {"onvif": onvif_module}):
+        with patch.dict("sys.modules", {"onvif": onvif_module, "zeep": MagicMock()}):
             with self.assertRaisesRegex(PTZError, "was not retried"):
                 stop_move("cam1", camera_config)
             with self.assertRaisesRegex(PTZError, "cooling down"):
