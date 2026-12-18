@@ -115,13 +115,20 @@ def list_unarchived_dirs(camera_dir, archived_marker_file="archived"):
             continue
 
         daydir = entry.path
-        if os.path.isfile(os.path.join(daydir, archived_marker_file)):
-            photos_count = len(glob.glob(os.path.join(daydir, "*.jpg")))
-            if photos_count > 95:  # 48 * 2 - 1
-                logger.warning(
-                    f"{daydir} is archived but has {photos_count} photos. "
-                    "This is unexpected, please check the directory."
-                )
+        marker_path = os.path.join(daydir, archived_marker_file)
+        if os.path.isfile(marker_path):
+            photos = glob.glob(os.path.join(daydir, "*.jpg"))
+            # Storage pruning marks a day archived after deleting only the
+            # oldest photos, so many photos alone are expected; photos written
+            # after the marker are not.
+            if len(photos) > 95:  # 48 * 2 - 1
+                marker_mtime = os.path.getmtime(marker_path)
+                newer = sum(1 for p in photos if os.path.getmtime(p) > marker_mtime)
+                if newer:
+                    logger.warning(
+                        f"{daydir} has {newer} photos newer than its archived "
+                        "marker. This is unexpected, please check the directory."
+                    )
             logger.debug(f"{daydir} is already archived.")
             continue
         res.append(daydir)
