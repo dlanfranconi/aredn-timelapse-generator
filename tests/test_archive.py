@@ -50,6 +50,33 @@ class TestArchive(unittest.TestCase):
         self.assertEqual(len(result), 1)
         self.assertEqual(result[0], unarchived_dir)
 
+    def _archived_dir_with_photos(self, photo_mtime_offset_s):
+        camera_dir = os.path.join(self.temp_dir.name, "camera1")
+        day_dir = os.path.join(camera_dir, "2025-07-18")
+        os.makedirs(day_dir)
+        marker = os.path.join(day_dir, "archived")
+        open(marker, "w").close()
+        os.utime(marker, (1_000_000, 1_000_000))
+        photo_time = 1_000_000 + photo_mtime_offset_s
+        for i in range(200):
+            path = os.path.join(day_dir, f"img_{i}.jpg")
+            open(path, "w").close()
+            os.utime(path, (photo_time, photo_time))
+        return camera_dir
+
+    def test_partly_pruned_archived_dir_does_not_warn(self):
+        # Storage pruning marks a day archived after deleting only some photos;
+        # the photos left are all older than the marker.
+        camera_dir = self._archived_dir_with_photos(-3600)
+        with self.assertNoLogs("fenetre.archive", level="WARNING"):
+            self.assertEqual(list_unarchived_dirs(camera_dir), [])
+
+    def test_photos_added_after_archiving_warn(self):
+        camera_dir = self._archived_dir_with_photos(+60)
+        with self.assertLogs("fenetre.archive", level="WARNING") as logs:
+            self.assertEqual(list_unarchived_dirs(camera_dir), [])
+        self.assertIn("newer than its archived marker", logs.output[0])
+
     def test_list_unarchived_dirs_missing_camera_dir(self):
         missing_camera_dir = os.path.join(self.temp_dir.name, "missing-camera")
 
