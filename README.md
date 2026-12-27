@@ -517,7 +517,7 @@ ptz:
     after_sunset_min: 60     # until 60 minutes after sunset
 ```
 
-The camera needs `lat`/`lon` and must support the ONVIF `IrCutFilter` setting. Leave `color_hours` out for cameras that should stay in color all night. If you remove it later, set the camera's day/night mode back to automatic in its own web page.
+The camera needs `lat`/`lon` and must support the ONVIF `IrCutFilter` setting. Some cameras switch back to infrared by themselves at dusk, so during color hours Fenetre sends color again every minute; a switch shows in at most a minute of photos. Leave `color_hours` out for cameras that should stay in color all night. If you remove it later, set the camera's day/night mode back to automatic in its own web page.
 
 ## Image Profiles
 

@@ -17,6 +17,9 @@ logger = logging.getLogger(__name__)
 
 # Sent again now and then because a rebooted camera forgets the setting.
 RESEND_AFTER = timedelta(hours=1)
+# The K7AZ cameras switch ON to OFF by themselves at dusk, so color is sent
+# again every minute.
+RESEND_ON_AFTER = timedelta(minutes=1)
 RETRY_AFTER = timedelta(minutes=5)
 
 
@@ -76,8 +79,10 @@ class ColorKeeper:
                 if mode == sent_mode and now < next_at:
                     continue
                 set_filter(cameras[name], mode)
-                logger.info("%s: IR cut filter set to %s", name, mode)
-                self._sent[name] = (mode, now + RESEND_AFTER)
+                if mode != sent_mode:
+                    logger.info("%s: IR cut filter set to %s", name, mode)
+                resend = RESEND_ON_AFTER if mode == "ON" else RESEND_AFTER
+                self._sent[name] = (mode, now + resend)
             except Exception as exc:
                 logger.warning("%s: could not set the color mode: %s", name, exc)
                 # No faster retries during a launch: each one holds the camera's
