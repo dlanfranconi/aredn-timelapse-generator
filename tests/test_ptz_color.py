@@ -11,8 +11,8 @@ from fenetre.ptz_color import ColorKeeper, in_color_hours
 TZ = ZoneInfo("America/Los_Angeles")
 
 
-def at(hour, minute=0):
-    return datetime(2026, 12, 16, hour, minute, tzinfo=TZ)
+def at(hour, minute=0, second=0):
+    return datetime(2026, 12, 16, hour, minute, second, tzinfo=TZ)
 
 
 def camera(**extra):
@@ -62,19 +62,24 @@ class ColorKeeperTest(unittest.TestCase):
         self.assertEqual(self.tick(cams, at(22)), ["AUTO"])
         self.assertEqual(self.tick(cams, at(22, 1)), [])
         self.assertEqual(self.tick(cams, at(22, 16), busy=["ptz"]), ["ON"])
-        self.assertEqual(self.tick(cams, at(22, 17), busy=["ptz"]), [])
         self.assertEqual(self.tick(cams, at(22, 25)), ["AUTO"])
 
     def test_day_launch_end_keeps_color(self):
         cams = {"ptz": camera()}
         self.assertEqual(self.tick(cams, at(12), busy=["ptz"]), ["ON"])
-        self.assertEqual(self.tick(cams, at(12, 10)), [])
+        self.assertEqual(self.tick(cams, at(12, 10)), ["ON"])
 
-    def test_resends_hourly_in_case_the_camera_rebooted(self):
+    def test_resends_color_every_minute_because_the_camera_switches_itself(self):
         cams = {"ptz": camera()}
-        self.tick(cams, at(10))
-        self.assertEqual(self.tick(cams, at(10, 59)), [])
-        self.assertEqual(self.tick(cams, at(11)), ["ON"])
+        self.tick(cams, at(17, 20))
+        self.assertEqual(self.tick(cams, at(17, 20, 30)), [])
+        self.assertEqual(self.tick(cams, at(17, 21)), ["ON"])
+
+    def test_resends_auto_hourly_in_case_the_camera_rebooted(self):
+        cams = {"ptz": camera()}
+        self.tick(cams, at(22))
+        self.assertEqual(self.tick(cams, at(22, 59)), [])
+        self.assertEqual(self.tick(cams, at(23)), ["AUTO"])
 
     def test_only_opted_in_active_ptz_cameras(self):
         fixed = {"lat": 34.7, "lon": -120.4}
